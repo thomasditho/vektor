@@ -121,224 +121,219 @@ export function CustomActionsPanel() {
   };
 
   return (
-    <div className="bg-white border border-slate-200 rounded-xl p-5 space-y-4">
-      <div className="flex flex-wrap items-center justify-between gap-2">
-        <div className="flex items-center gap-2">
-          <div className="w-8 h-8 rounded-lg bg-slate-100 text-slate-700 flex items-center justify-center">
+    <section className="bg-white border border-zinc-200 rounded-xl overflow-hidden">
+      <div className="px-5 py-4 border-b border-zinc-100 flex flex-wrap items-center justify-between gap-3">
+        <div className="flex items-center gap-3 min-w-0">
+          <div className="w-9 h-9 rounded-lg bg-zinc-100 border border-zinc-200 text-zinc-800 flex items-center justify-center shrink-0">
             <Globe className="w-4 h-4" />
           </div>
-          <div>
-            <h2 className="text-sm font-semibold text-slate-900">
-              Conectores HTTP Dinâmicos (Criáveis via MCP)
+          <div className="min-w-0">
+            <h2 className="text-sm font-semibold text-zinc-950">
+              Conectores HTTP Dinâmicos
             </h2>
-            <p className="text-[11px] text-slate-500">
-              Registre qualquer API REST HTTPS (Slack, Notion, HubSpot, ERP). Credenciais entram apenas pelo nome da variável .env no servidor.
+            <p className="text-xs text-zinc-500">
+              Registre qualquer API REST HTTPS e use em fluxos ou via MCP. Credenciais resolvidas pelo cofre ou .env.
             </p>
           </div>
         </div>
-        <span className="text-[11px] text-slate-600 bg-slate-50 border border-slate-200 rounded-lg px-2.5 py-1">
+        <span className="text-xs text-zinc-500 tabular-nums whitespace-nowrap shrink-0">
           {actions.length} conector(es) salvo(s)
         </span>
       </div>
 
-      {error && (
-        <div className="p-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-700">
-          {error}
-        </div>
-      )}
+      <div className="p-5 space-y-5">
+        {error && (
+          <div className="px-3.5 py-2.5 rounded-lg bg-rose-50 border border-rose-200 text-xs text-rose-800">
+            {error}
+          </div>
+        )}
 
-      <form onSubmit={handleSave} className="grid grid-cols-1 md:grid-cols-12 gap-2.5 p-3 rounded-lg bg-slate-50 border border-slate-200">
-        <input
-          type="text"
-          required
-          value={name}
-          onChange={(e) => setName(e.target.value)}
-          placeholder="Nome (ex: Avisar Slack #vendas)"
-          className="md:col-span-4 px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white text-slate-800"
-        />
-        <select
-          value={method}
-          onChange={(e) => setMethod(e.target.value as CustomHttpActionDTO['method'])}
-          className="md:col-span-2 px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white text-slate-800 font-mono"
-        >
-          {(['POST', 'GET', 'PUT', 'PATCH', 'DELETE'] as const).map((m) => (
-            <option key={m} value={m}>{m}</option>
-          ))}
-        </select>
-        <input
-          type="url"
-          required
-          value={urlTemplate}
-          onChange={(e) => setUrlTemplate(e.target.value)}
-          placeholder="https://api.exemplo.com/v1/eventos"
-          className="md:col-span-6 px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg bg-white text-slate-800"
-        />
-
-        <select
-          value={authType}
-          onChange={(e) => setAuthType(e.target.value as CustomHttpActionDTO['authType'])}
-          className="md:col-span-3 px-2.5 py-1.5 text-xs border border-slate-200 rounded-lg bg-white text-slate-800"
-        >
-          <option value="none">Sem autenticação</option>
-          <option value="bearer_env">Bearer via .env</option>
-          <option value="header_env">Header custom via .env</option>
-          <option value="query_env">Query param via .env</option>
-        </select>
-
-        {authType !== 'none' && (
+        <form onSubmit={handleSave} className="grid grid-cols-1 md:grid-cols-12 gap-2.5 p-4 rounded-xl bg-zinc-50 border border-zinc-200">
           <input
             type="text"
             required
-            value={authEnvVar}
-            onChange={(e) => setAuthEnvVar(e.target.value.toUpperCase())}
-            placeholder="NOME_DA_VAR_ENV (ex: SLACK_TOKEN)"
-            className="md:col-span-4 px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg bg-white text-slate-800"
+            value={name}
+            onChange={(e) => setName(e.target.value)}
+            placeholder="Nome (ex: Avisar CRM externo)"
+            className="md:col-span-4 px-3 py-2 text-xs border border-zinc-200 rounded-lg bg-white text-zinc-900 focus:outline-none focus:border-zinc-950"
           />
-        )}
-        {authType === 'header_env' && (
-          <input
-            type="text"
-            value={authHeaderName}
-            onChange={(e) => setAuthHeaderName(e.target.value)}
-            placeholder="X-API-Key"
-            className="md:col-span-2 px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg bg-white text-slate-800"
-          />
-        )}
-        {authType === 'query_env' && (
-          <input
-            type="text"
-            value={authQueryParam}
-            onChange={(e) => setAuthQueryParam(e.target.value)}
-            placeholder="api_key"
-            className="md:col-span-2 px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg bg-white text-slate-800"
-          />
-        )}
-        <input
-          type="text"
-          value={extractPath}
-          onChange={(e) => setExtractPath(e.target.value)}
-          placeholder="Extrair resposta (ex: data.id)"
-          className="md:col-span-3 px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg bg-white text-slate-800"
-        />
-
-        {method !== 'GET' && method !== 'DELETE' && (
-          <textarea
-            value={bodyText}
-            onChange={(e) => setBodyText(e.target.value)}
-            rows={3}
-            spellCheck={false}
-            placeholder='{"chave": "{{variavel}}"}'
-            className="md:col-span-12 px-2.5 py-1.5 text-xs font-mono border border-slate-200 rounded-lg bg-white text-slate-800"
-          />
-        )}
-
-        <div className="md:col-span-12 flex flex-wrap items-center justify-between gap-2 pt-1">
-          <label className="flex items-center gap-1.5 text-xs text-slate-600 cursor-pointer select-none">
-            <input
-              type="checkbox"
-              checked={requiresApproval}
-              onChange={(e) => setRequiresApproval(e.target.checked)}
-              className="rounded border-slate-300"
-            />
-            Exigir confirmação explícita antes de disparar
-          </label>
-          <button
-            type="submit"
-            disabled={saving}
-            className="px-3.5 py-1.5 text-xs font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded-lg flex items-center gap-1.5 cursor-pointer disabled:opacity-50"
+          <select
+            value={method}
+            onChange={(e) => setMethod(e.target.value as CustomHttpActionDTO['method'])}
+            className="md:col-span-2 px-3 py-2 text-xs border border-zinc-200 rounded-lg bg-white text-zinc-900 font-mono focus:outline-none focus:border-zinc-950"
           >
-            <Plus className="w-3.5 h-3.5" />
-            {saving ? 'Salvando...' : 'Salvar Conector'}
-          </button>
-        </div>
-      </form>
+            {(['POST', 'GET', 'PUT', 'PATCH', 'DELETE'] as const).map((m) => (
+              <option key={m} value={m}>{m}</option>
+            ))}
+          </select>
+          <input
+            type="url"
+            required
+            value={urlTemplate}
+            onChange={(e) => setUrlTemplate(e.target.value)}
+            placeholder="https://api.exemplo.com/v1/eventos"
+            className="md:col-span-6 px-3 py-2 text-xs font-mono border border-zinc-200 rounded-lg bg-white text-zinc-900 focus:outline-none focus:border-zinc-950"
+          />
 
-      <div className="grid grid-cols-1 lg:grid-cols-2 gap-4">
-        <div className="space-y-2">
-          <div className="text-xs font-medium text-slate-700">
-            Conectores ativos {loading ? '· carregando...' : ''}
+          <select
+            value={authType}
+            onChange={(e) => setAuthType(e.target.value as CustomHttpActionDTO['authType'])}
+            className="md:col-span-3 px-3 py-2 text-xs border border-zinc-200 rounded-lg bg-white text-zinc-900 focus:outline-none focus:border-zinc-950"
+          >
+            <option value="none">Sem autenticação</option>
+            <option value="bearer_env">Bearer (cofre / .env)</option>
+            <option value="header_env">Header custom (cofre / .env)</option>
+            <option value="query_env">Query param (cofre / .env)</option>
+          </select>
+
+          {authType !== 'none' && (
+            <input
+              type="text"
+              required
+              value={authEnvVar}
+              onChange={(e) => setAuthEnvVar(e.target.value.toUpperCase())}
+              placeholder="NOME_DA_VAR (ex: SLACK_BOT_TOKEN)"
+              className="md:col-span-4 px-3 py-2 text-xs font-mono border border-zinc-200 rounded-lg bg-white text-zinc-900 focus:outline-none focus:border-zinc-950"
+            />
+          )}
+          {authType === 'header_env' && (
+            <input
+              type="text"
+              value={authHeaderName}
+              onChange={(e) => setAuthHeaderName(e.target.value)}
+              placeholder="X-API-Key"
+              className="md:col-span-2 px-3 py-2 text-xs font-mono border border-zinc-200 rounded-lg bg-white text-zinc-900 focus:outline-none focus:border-zinc-950"
+            />
+          )}
+          {authType === 'query_env' && (
+            <input
+              type="text"
+              value={authQueryParam}
+              onChange={(e) => setAuthQueryParam(e.target.value)}
+              placeholder="api_key"
+              className="md:col-span-2 px-3 py-2 text-xs font-mono border border-zinc-200 rounded-lg bg-white text-zinc-900 focus:outline-none focus:border-zinc-950"
+            />
+          )}
+          <input
+            type="text"
+            value={extractPath}
+            onChange={(e) => setExtractPath(e.target.value)}
+            placeholder="Extrair resposta (ex: data.id)"
+            className="md:col-span-3 px-3 py-2 text-xs font-mono border border-zinc-200 rounded-lg bg-white text-zinc-900 focus:outline-none focus:border-zinc-950"
+          />
+
+          {method !== 'GET' && method !== 'DELETE' && (
+            <textarea
+              value={bodyText}
+              onChange={(e) => setBodyText(e.target.value)}
+              rows={3}
+              spellCheck={false}
+              placeholder='{"chave": "{{variavel}}"}'
+              className="md:col-span-12 px-3 py-2 text-xs font-mono border border-zinc-200 rounded-lg bg-white text-zinc-900 focus:outline-none focus:border-zinc-950"
+            />
+          )}
+
+          <div className="md:col-span-12 flex flex-wrap items-center justify-between gap-3 pt-1">
+            <label className="flex items-center gap-2 text-xs text-zinc-600 cursor-pointer select-none">
+              <input
+                type="checkbox"
+                checked={requiresApproval}
+                onChange={(e) => setRequiresApproval(e.target.checked)}
+                className="rounded border-zinc-300 accent-zinc-950"
+              />
+              Exigir confirmação explícita antes de disparar
+            </label>
+            <button
+              type="submit"
+              disabled={saving}
+              className="px-4 py-2 text-xs font-semibold text-white bg-zinc-950 hover:bg-zinc-800 rounded-lg flex items-center gap-1.5 cursor-pointer disabled:opacity-50 whitespace-nowrap shrink-0"
+            >
+              <Plus className="w-3.5 h-3.5" />
+              {saving ? 'Salvando...' : 'Salvar conector'}
+            </button>
           </div>
-          {actions.length === 0 ? (
-            <div className="p-3 rounded-lg border border-dashed border-slate-300 text-xs text-slate-500">
-              Nenhum conector dinâmico ainda. Crie acima ou peça para uma IA externa chamar <code className="font-mono text-slate-700">register_custom_action</code> no MCP.
+        </form>
+
+        <div className="grid grid-cols-1 xl:grid-cols-2 gap-5 items-start">
+          <div className="space-y-2">
+            <div className="text-xs font-semibold text-zinc-900">
+              Conectores ativos {loading ? '· carregando...' : ''}
             </div>
-          ) : (
-            <div className="divide-y divide-slate-200 border border-slate-200 rounded-lg bg-white">
-              {actions.map((act) => (
-                <div key={act.id} className="p-3 space-y-2">
-                  <div className="flex items-start justify-between gap-2">
-                    <div className="min-w-0">
-                      <div className="flex items-center gap-2">
-                        <span className="px-1.5 py-0.5 rounded bg-slate-100 text-slate-700 font-mono text-[10px] font-semibold">
+            {actions.length === 0 ? (
+              <div className="p-6 rounded-xl border border-dashed border-zinc-300 text-xs text-zinc-500 text-center">
+                Nenhum conector dinâmico ainda. Cadastre acima ou importe um cURL / OpenAPI ao lado.
+              </div>
+            ) : (
+              <div className="divide-y divide-zinc-100 border border-zinc-200 rounded-xl bg-white overflow-hidden">
+                {actions.map((act) => (
+                  <div key={act.id} className="p-3.5 flex flex-wrap items-center justify-between gap-3">
+                    <div className="min-w-0 flex-1">
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span className="font-mono text-[10px] font-semibold text-zinc-700 shrink-0">
                           {act.method}
                         </span>
-                        <span className="text-xs font-semibold text-slate-900 truncate">{act.name}</span>
+                        <span className="text-xs font-semibold text-zinc-950 truncate">{act.name}</span>
                       </div>
-                      <div className="font-mono text-[10px] text-slate-500 truncate mt-0.5">
-                        {act.allowedHost} · id: {act.id}
+                      <div className="text-[11px] text-zinc-500 truncate mt-0.5">
+                        <span className="font-mono">{act.allowedHost}</span> ·{' '}
+                        <span className={act.envConfigured ? 'text-emerald-700 font-medium' : 'text-zinc-400'}>
+                          {act.authType === 'none'
+                            ? 'Sem auth'
+                            : act.envConfigured
+                              ? `${act.authEnvVar} pronto`
+                              : `Falta ${act.authEnvVar}`}
+                        </span>
                       </div>
                     </div>
-                    <span
-                      className={`px-1.5 py-0.5 rounded text-[10px] font-medium shrink-0 ${
-                        act.envConfigured
-                          ? 'bg-emerald-100 text-emerald-800'
-                          : 'bg-slate-200 text-slate-700'
-                      }`}
-                    >
-                      {act.authType === 'none'
-                        ? 'Sem auth'
-                        : act.envConfigured
-                          ? `${act.authEnvVar} OK`
-                          : `Falta ${act.authEnvVar}`}
-                    </span>
+                    <div className="flex items-center gap-1.5 shrink-0">
+                      <button
+                        type="button"
+                        disabled={runningId === act.id}
+                        onClick={() => handleRun(act, true)}
+                        className="px-2.5 py-1.5 text-[11px] font-medium text-zinc-700 bg-white border border-zinc-200 hover:border-zinc-400 rounded-lg cursor-pointer whitespace-nowrap"
+                      >
+                        Dry-Run
+                      </button>
+                      <button
+                        type="button"
+                        disabled={runningId === act.id}
+                        onClick={() => handleRun(act, false)}
+                        className="px-2.5 py-1.5 text-[11px] font-semibold text-white bg-zinc-950 hover:bg-zinc-800 rounded-lg flex items-center gap-1 cursor-pointer whitespace-nowrap"
+                      >
+                        <Play className="w-2.5 h-2.5" />
+                        Executar
+                      </button>
+                      <button
+                        type="button"
+                        onClick={() => handleDelete(act.id)}
+                        title="Excluir conector"
+                        aria-label={`Excluir ${act.name}`}
+                        className="p-1.5 text-zinc-400 hover:text-rose-600 rounded-lg hover:bg-rose-50 cursor-pointer"
+                      >
+                        <Trash2 className="w-3.5 h-3.5" />
+                      </button>
+                    </div>
                   </div>
-                  <div className="flex flex-wrap items-center gap-1.5">
-                    <button
-                      type="button"
-                      disabled={runningId === act.id}
-                      onClick={() => handleRun(act, true)}
-                      className="px-2 py-1 text-[11px] font-medium text-slate-700 border border-slate-200 hover:bg-slate-50 rounded cursor-pointer"
-                    >
-                      Dry-Run
-                    </button>
-                    <button
-                      type="button"
-                      disabled={runningId === act.id}
-                      onClick={() => handleRun(act, false)}
-                      className="px-2 py-1 text-[11px] font-semibold text-white bg-slate-900 hover:bg-slate-800 rounded flex items-center gap-1 cursor-pointer"
-                    >
-                      <Play className="w-2.5 h-2.5" />
-                      Executar
-                    </button>
-                    <button
-                      type="button"
-                      onClick={() => handleDelete(act.id)}
-                      title="Excluir conector"
-                      className="p-1 ml-auto text-slate-400 hover:text-rose-600 cursor-pointer"
-                    >
-                      <Trash2 className="w-3.5 h-3.5" />
-                    </button>
-                  </div>
-                </div>
-              ))}
-            </div>
-          )}
-        </div>
+                ))}
+              </div>
+            )}
+          </div>
 
-        <div className="space-y-2">
-          <span className="text-xs font-medium text-slate-700 block">Variáveis de teste (JSON)</span>
-          <textarea
-            value={varsText}
-            onChange={(e) => setVarsText(e.target.value)}
-            rows={4}
-            spellCheck={false}
-            className="w-full font-mono text-xs bg-slate-50 border border-slate-200 rounded-lg p-2.5 text-slate-800"
-          />
-          <pre className="h-[140px] overflow-auto font-mono text-[11px] bg-slate-900 text-slate-100 rounded-lg p-2.5">
-            {testOutput || '// Clique em Dry-Run ou Executar em um conector ao lado...'}
-          </pre>
+          <div className="space-y-2">
+            <span className="text-xs font-semibold text-zinc-900 block">Variáveis de teste (JSON)</span>
+            <textarea
+              value={varsText}
+              onChange={(e) => setVarsText(e.target.value)}
+              rows={4}
+              spellCheck={false}
+              className="w-full font-mono text-xs bg-zinc-50 border border-zinc-200 rounded-lg p-3 text-zinc-900 focus:outline-none focus:border-zinc-950"
+            />
+            <pre className="h-[156px] overflow-auto font-mono text-[11px] bg-zinc-950 text-zinc-100 rounded-lg p-3 whitespace-pre-wrap break-all">
+              {testOutput || 'Clique em Dry-Run ou Executar em um conector para inspecionar a resposta.'}
+            </pre>
+          </div>
         </div>
       </div>
-    </div>
+    </section>
   );
 }

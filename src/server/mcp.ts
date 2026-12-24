@@ -40,6 +40,27 @@ import {
   upsertCustomHttpAction,
 } from './customActions.ts';
 import {
+  importCurlAsCustomAction,
+  importOpenApiAsCustomActions,
+} from './apiImporter.ts';
+import {
+  executeSingleWorkflowStep,
+  executeWorkflow,
+  listWorkflowsState,
+  replayWorkflowRun,
+  upsertWorkflow,
+  type WorkflowStepDef,
+} from './workflowEngine.ts';
+import { generateDailyDecisionCards } from './decisionCards.ts';
+import {
+  createNotionPage,
+  sendDiscordWebhook,
+  sendSlackMessage,
+  sendTelegramMessage,
+} from './extraActionProviders.ts';
+import { listOAuthProvidersStatus } from './oauthManager.ts';
+import { getQueueStorageStatus } from './queueStorage.ts';
+import {
   addVariation,
   createOrUpsertLead,
   deleteFunnel,
@@ -552,6 +573,129 @@ export const MCP_TOOLS = [
       required: ['id', 'confirm'],
     },
   },
+  {
+    name: 'import_curl_action',
+    description: 'Importa um comando cURL e cria automaticamente um Conector HTTP Dinâmico seguro (removendo tokens literais).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        curl: { type: 'string' },
+        name: { type: 'string' },
+        dryRun: { type: 'boolean' },
+        requiresApproval: { type: 'boolean' },
+      },
+      required: ['curl'],
+    },
+  },
+  {
+    name: 'import_openapi_actions',
+    description: 'Importa múltiplos endpoints de uma especificação OpenAPI 3.0 / Swagger JSON como Conectores HTTP Dinâmicos.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        spec: { type: ['object', 'string'] },
+        maxEndpoints: { type: 'number' },
+        authEnvVar: { type: 'string' },
+        dryRun: { type: 'boolean' },
+      },
+      required: ['spec'],
+    },
+  },
+  {
+    name: 'list_workflows',
+    description: 'Lista Workflows v2 (versão publicada, atribuição de receita), últimas execuções passo a passo e fila de erros (DLQ).',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'save_workflow',
+    description: 'Cria ou atualiza um Workflow v2 com etapas (transform, if_switch, for_each, parallel, http_action, email_send, wait_delay, approval_gate), cron e publicação opcional.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        id: { type: 'string' },
+        name: { type: 'string' },
+        description: { type: 'string' },
+        funnelId: { type: 'string' },
+        cronSchedule: { type: 'string' },
+        steps: { type: 'array', items: { type: 'object' } },
+        publish: { type: 'boolean' },
+        enabled: { type: 'boolean' },
+      },
+      required: ['name', 'steps'],
+    },
+  },
+  {
+    name: 'run_workflow',
+    description: 'Executa (ou simula com dryRun=true) um Workflow v2 com payload de gatilho e rastreio completo por etapa.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workflowId: { type: 'string' },
+        triggerPayload: { type: 'object' },
+        dryRun: { type: 'boolean' },
+        useDraft: { type: 'boolean' },
+        confirm: { type: 'boolean' },
+        attributedRevenueBRL: { type: 'number' },
+      },
+      required: ['workflowId'],
+    },
+  },
+  {
+    name: 'replay_workflow_run',
+    description: 'Reexecuta em 1 clique uma execução falhada (DLQ) a partir exatamente do passo que deu erro.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        runId: { type: 'string' },
+        dryRun: { type: 'boolean' },
+        confirm: { type: 'boolean' },
+      },
+      required: ['runId'],
+    },
+  },
+  {
+    name: 'list_decision_cards',
+    description: 'Gera os Cartões de Decisão Diários analisando gargalos reais dos funis, leads atrasados e falhas abertas na DLQ.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'run_native_connector',
+    description: 'Executa um conector nativo extra (slack, discord, telegram ou notion) usando credenciais do .env ou cofre criptografado.',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        provider: { type: 'string', enum: ['slack', 'discord', 'telegram', 'notion'] },
+        params: { type: 'object', description: 'Parâmetros do provedor (ex: channel+text, content, chatId+text, databaseId+title)' },
+      },
+      required: ['provider', 'params'],
+    },
+  },
+  {
+    name: 'test_workflow_step',
+    description: 'Testa uma única etapa isolada de um Workflow v2 para debug (tipo Execute Step do n8n).',
+    inputSchema: {
+      type: 'object',
+      properties: {
+        workflowId: { type: 'string' },
+        stepId: { type: 'string' },
+        triggerPayload: { type: 'object' },
+        mockStepOutputs: { type: 'object' },
+        dryRun: { type: 'boolean' },
+        confirm: { type: 'boolean' },
+      },
+      required: ['workflowId', 'stepId'],
+    },
+  },
+  {
+    name: 'list_oauth_providers',
+    description: 'Lista provedores OAuth 2.0 prontos (Slack, GitHub, Discord, HubSpot, Notion), URL de callback e status de conexão.',
+    inputSchema: { type: 'object', properties: {} },
+  },
+  {
+    name: 'get_queue_storage_status',
+    description: 'Informa o modo ativo de persistência das filas (PostgreSQL/Prisma vs JSON atômico local) e modelos prontos.',
+    inputSchema: { type: 'object', properties: {} },
+  },
 ];
 
 export const MCP_PROMPTS = [
@@ -593,7 +737,7 @@ export async function handleMcpGet(req: Request, res: Response): Promise<void> {
 
   res.json({
     name: 'vektorfunnel-mcp',
-    version: '2.6.0',
+    version: '3.5.0',
     protocolVersion: '2025-03-26',
     transport: 'streamable-http',
     toolsCount: MCP_TOOLS.length,
@@ -630,7 +774,7 @@ export async function handleMcpPost(req: Request, res: Response): Promise<void> 
             resources: { subscribe: false, listChanged: false },
             prompts: { listChanged: false },
           },
-          serverInfo: { name: 'vektorfunnel-mcp', version: '2.6.0' },
+          serverInfo: { name: 'vektorfunnel-mcp', version: '3.5.0' },
         },
       });
       return;
@@ -1339,6 +1483,121 @@ export async function executeMcpTool(toolName: string, args: Record<string, unkn
       const deleted = deleteCustomHttpAction(id);
       if (!deleted) throw new Error(`Conector dinâmico "${id}" não encontrado.`);
       return { status: 'deleted', id };
+    }
+
+    case 'import_curl_action': {
+      return importCurlAsCustomAction(String(args.curl ?? ''), {
+        name: typeof args.name === 'string' ? args.name : undefined,
+        dryRun: Boolean(args.dryRun),
+        requiresApproval:
+          typeof args.requiresApproval === 'boolean' ? args.requiresApproval : undefined,
+      });
+    }
+
+    case 'import_openapi_actions': {
+      return importOpenApiAsCustomActions(args.spec, {
+        maxEndpoints: args.maxEndpoints !== undefined ? Number(args.maxEndpoints) : undefined,
+        authEnvVar: typeof args.authEnvVar === 'string' ? args.authEnvVar : undefined,
+        dryRun: Boolean(args.dryRun),
+      });
+    }
+
+    case 'list_workflows': {
+      return listWorkflowsState();
+    }
+
+    case 'save_workflow': {
+      const workflow = upsertWorkflow({
+        id: typeof args.id === 'string' ? args.id : undefined,
+        name: String(args.name ?? ''),
+        description: typeof args.description === 'string' ? args.description : undefined,
+        funnelId: typeof args.funnelId === 'string' ? args.funnelId : undefined,
+        cronSchedule: typeof args.cronSchedule === 'string' ? args.cronSchedule : undefined,
+        steps: Array.isArray(args.steps) ? (args.steps as WorkflowStepDef[]) : [],
+        publish: Boolean(args.publish),
+        enabled: typeof args.enabled === 'boolean' ? args.enabled : undefined,
+      });
+      return { status: 'saved', workflow };
+    }
+
+    case 'run_workflow': {
+      const run = await executeWorkflow(
+        String(args.workflowId ?? ''),
+        args.triggerPayload && typeof args.triggerPayload === 'object'
+          ? (args.triggerPayload as Record<string, unknown>)
+          : {},
+        {
+          dryRun: Boolean(args.dryRun),
+          useDraft: Boolean(args.useDraft),
+          confirmed: args.confirm === true,
+          attributedRevenueBRL:
+            args.attributedRevenueBRL !== undefined ? Number(args.attributedRevenueBRL) : undefined,
+        },
+      );
+      return { status: run.status, run };
+    }
+
+    case 'replay_workflow_run': {
+      const run = await replayWorkflowRun(String(args.runId ?? ''), {
+        dryRun: Boolean(args.dryRun),
+        confirmed: args.confirm === true,
+      });
+      return { status: run.status, run };
+    }
+
+    case 'list_decision_cards': {
+      return { cards: await generateDailyDecisionCards() };
+    }
+
+    case 'run_native_connector': {
+      const provider = String(args.provider ?? '').toLowerCase();
+      const params =
+        args.params && typeof args.params === 'object'
+          ? (args.params as Record<string, unknown>)
+          : {};
+      if (provider === 'slack') {
+        return sendSlackMessage({ channel: String(params.channel ?? ''), text: String(params.text ?? '') });
+      }
+      if (provider === 'discord') {
+        return sendDiscordWebhook({
+          content: String(params.content ?? params.text ?? ''),
+          webhookUrlOverride: typeof params.webhookUrl === 'string' ? params.webhookUrl : undefined,
+        });
+      }
+      if (provider === 'telegram') {
+        return sendTelegramMessage({ chatId: String(params.chatId ?? ''), text: String(params.text ?? '') });
+      }
+      if (provider === 'notion') {
+        return createNotionPage({
+          databaseId: String(params.databaseId ?? ''),
+          title: String(params.title ?? ''),
+          bodyText: typeof params.bodyText === 'string' ? params.bodyText : undefined,
+        });
+      }
+      throw new Error(`Conector nativo desconhecido: "${provider}".`);
+    }
+
+    case 'test_workflow_step': {
+      const trace = await executeSingleWorkflowStep(
+        String(args.workflowId ?? ''),
+        String(args.stepId ?? ''),
+        args.triggerPayload && typeof args.triggerPayload === 'object'
+          ? (args.triggerPayload as Record<string, unknown>)
+          : {},
+        args.mockStepOutputs && typeof args.mockStepOutputs === 'object'
+          ? (args.mockStepOutputs as Record<string, { data: unknown }>)
+          : {},
+        { dryRun: args.dryRun !== false, confirmed: args.confirm === true },
+      );
+      return { trace };
+    }
+
+    case 'list_oauth_providers': {
+      return listOAuthProvidersStatus();
+    }
+
+    case 'get_queue_storage_status': {
+      return getQueueStorageStatus();
     }
 
     default:

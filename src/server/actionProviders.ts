@@ -1,7 +1,9 @@
+import { resolveSecretFromEnvOrVault } from './credentialVault.ts';
+
 /**
  * Native outbound action providers (server-side only, zero hardcoded secrets).
  * Every method validates inputs and honestly reports { configured: false, status: 'awaiting_api' }
- * when provider credentials are not configured in environment variables.
+ * when provider credentials are not configured in environment variables or the encrypted vault.
  */
 
 export interface NativeProviderHealth {
@@ -19,7 +21,10 @@ export function getNativeActionProvidersHealth(): NativeProviderHealth[] {
       id: 'resend_email',
       label: 'E-mail Nativo (Resend)',
       category: 'email',
-      configured: Boolean(process.env.RESEND_API_KEY?.trim() && process.env.RESEND_FROM_EMAIL?.trim()),
+      configured: Boolean(
+        resolveSecretFromEnvOrVault('RESEND_API_KEY') &&
+          resolveSecretFromEnvOrVault('RESEND_FROM_EMAIL'),
+      ),
       requiredEnv: ['RESEND_API_KEY', 'RESEND_FROM_EMAIL'],
       description: 'Envia e-mails transacionais e sequências direto do Maestro.',
     },
@@ -27,7 +32,7 @@ export function getNativeActionProvidersHealth(): NativeProviderHealth[] {
       id: 'meta_ads_write',
       label: 'Meta Ads (Pausar Campanha)',
       category: 'ads',
-      configured: Boolean(process.env.META_ADS_ACCESS_TOKEN?.trim()),
+      configured: Boolean(resolveSecretFromEnvOrVault('META_ADS_ACCESS_TOKEN')),
       requiredEnv: ['META_ADS_ACCESS_TOKEN'],
       description: 'Pausa campanhas via Graph API com confirmação explícita.',
     },
@@ -36,9 +41,9 @@ export function getNativeActionProvidersHealth(): NativeProviderHealth[] {
       label: 'Google Ads (Pausar Campanha)',
       category: 'ads',
       configured: Boolean(
-        process.env.GOOGLE_ADS_DEVELOPER_TOKEN?.trim() &&
-          process.env.GOOGLE_ADS_ACCESS_TOKEN?.trim() &&
-          process.env.GOOGLE_ADS_CUSTOMER_ID?.trim(),
+        resolveSecretFromEnvOrVault('GOOGLE_ADS_DEVELOPER_TOKEN') &&
+          resolveSecretFromEnvOrVault('GOOGLE_ADS_ACCESS_TOKEN') &&
+          resolveSecretFromEnvOrVault('GOOGLE_ADS_CUSTOMER_ID'),
       ),
       requiredEnv: ['GOOGLE_ADS_DEVELOPER_TOKEN', 'GOOGLE_ADS_ACCESS_TOKEN', 'GOOGLE_ADS_CUSTOMER_ID'],
       description: 'Pausa campanhas no Google Ads mediante aprovação.',
@@ -47,7 +52,7 @@ export function getNativeActionProvidersHealth(): NativeProviderHealth[] {
       id: 'stripe_payments',
       label: 'Stripe (Checkout & Estorno)',
       category: 'payments',
-      configured: Boolean(process.env.STRIPE_SECRET_KEY?.trim()),
+      configured: Boolean(resolveSecretFromEnvOrVault('STRIPE_SECRET_KEY')),
       requiredEnv: ['STRIPE_SECRET_KEY'],
       description: 'Gera Payment Links e processa estornos via API oficial.',
     },
@@ -55,7 +60,7 @@ export function getNativeActionProvidersHealth(): NativeProviderHealth[] {
       id: 'asaas_payments',
       label: 'Asaas (Cobrança Pix / Boleto)',
       category: 'payments',
-      configured: Boolean(process.env.ASAAS_API_KEY?.trim()),
+      configured: Boolean(resolveSecretFromEnvOrVault('ASAAS_API_KEY')),
       requiredEnv: ['ASAAS_API_KEY'],
       description: 'Cria cobranças Pix/Boleto nativamente via API v3.',
     },
@@ -63,7 +68,7 @@ export function getNativeActionProvidersHealth(): NativeProviderHealth[] {
       id: 'vercel_deploy_hook',
       label: 'Vercel Deploy Hook',
       category: 'deploy',
-      configured: Boolean(process.env.VERCEL_DEPLOY_HOOK_URL?.trim()),
+      configured: Boolean(resolveSecretFromEnvOrVault('VERCEL_DEPLOY_HOOK_URL')),
       requiredEnv: ['VERCEL_DEPLOY_HOOK_URL'],
       description: 'Dispara novo deploy de páginas direto da plataforma.',
     },
@@ -71,7 +76,7 @@ export function getNativeActionProvidersHealth(): NativeProviderHealth[] {
       id: 'github_workflow',
       label: 'GitHub Actions Dispatch',
       category: 'deploy',
-      configured: Boolean(process.env.GITHUB_TOKEN?.trim()),
+      configured: Boolean(resolveSecretFromEnvOrVault('GITHUB_TOKEN')),
       requiredEnv: ['GITHUB_TOKEN'],
       description: 'Aciona workflows CI/CD (deploy, sync, build) em repositórios.',
     },
@@ -96,8 +101,8 @@ export async function sendNativeEmail(input: {
   text?: string;
   replyTo?: string;
 }): Promise<ActionResult<{ emailId?: string }>> {
-  const apiKey = process.env.RESEND_API_KEY?.trim();
-  const from = process.env.RESEND_FROM_EMAIL?.trim();
+  const apiKey = resolveSecretFromEnvOrVault('RESEND_API_KEY');
+  const from = resolveSecretFromEnvOrVault('RESEND_FROM_EMAIL');
   const to = String(input.to ?? '').trim();
   const subject = String(input.subject ?? '').trim();
 
@@ -171,7 +176,7 @@ export async function sendNativeEmail(input: {
 }
 
 export async function pauseMetaCampaign(campaignId: string): Promise<ActionResult<{ campaignId: string }>> {
-  const token = process.env.META_ADS_ACCESS_TOKEN?.trim();
+  const token = resolveSecretFromEnvOrVault('META_ADS_ACCESS_TOKEN');
   const cleanId = campaignId.trim();
   if (!/^\d{5,30}$/.test(cleanId)) {
     return {
@@ -223,9 +228,9 @@ export async function pauseMetaCampaign(campaignId: string): Promise<ActionResul
 }
 
 export async function pauseGoogleAdsCampaign(campaignId: string): Promise<ActionResult<{ campaignId: string }>> {
-  const devToken = process.env.GOOGLE_ADS_DEVELOPER_TOKEN?.trim();
-  const accessToken = process.env.GOOGLE_ADS_ACCESS_TOKEN?.trim();
-  const customerId = (process.env.GOOGLE_ADS_CUSTOMER_ID ?? '').replace(/\D/g, '');
+  const devToken = resolveSecretFromEnvOrVault('GOOGLE_ADS_DEVELOPER_TOKEN');
+  const accessToken = resolveSecretFromEnvOrVault('GOOGLE_ADS_ACCESS_TOKEN');
+  const customerId = (resolveSecretFromEnvOrVault('GOOGLE_ADS_CUSTOMER_ID') ?? '').replace(/\D/g, '');
   const cleanId = campaignId.replace(/\D/g, '');
   if (!/^\d{4,24}$/.test(cleanId)) {
     return {
@@ -293,7 +298,7 @@ export async function createStripePaymentLink(input: {
   currency?: 'brl' | 'usd';
   quantity?: number;
 }): Promise<ActionResult<{ url?: string; sessionId?: string }>> {
-  const secretKey = process.env.STRIPE_SECRET_KEY?.trim();
+  const secretKey = resolveSecretFromEnvOrVault('STRIPE_SECRET_KEY');
   const amount = Number(input.amountBRL);
   const title = String(input.title ?? '').trim().slice(0, 120);
 
@@ -366,7 +371,7 @@ export async function createStripeRefund(input: {
   amountBRL?: number;
   reason?: 'duplicate' | 'fraudulent' | 'requested_by_customer';
 }): Promise<ActionResult<{ refundId?: string; status?: string }>> {
-  const secretKey = process.env.STRIPE_SECRET_KEY?.trim();
+  const secretKey = resolveSecretFromEnvOrVault('STRIPE_SECRET_KEY');
   const pi = String(input.paymentIntentId ?? '').trim();
   if (!/^pi_[A-Za-z0-9_]{6,64}$/.test(pi)) {
     return {
@@ -429,8 +434,8 @@ export async function createAsaasPaymentLink(input: {
   billingType?: 'PIX' | 'BOLETO' | 'CREDIT_CARD' | 'UNDEFINED';
   description?: string;
 }): Promise<ActionResult<{ id?: string; url?: string }>> {
-  const apiKey = process.env.ASAAS_API_KEY?.trim();
-  const baseUrl = (process.env.ASAAS_API_URL?.trim() || 'https://api.asaas.com/v3').replace(/\/$/, '');
+  const apiKey = resolveSecretFromEnvOrVault('ASAAS_API_KEY');
+  const baseUrl = (resolveSecretFromEnvOrVault('ASAAS_API_URL') || 'https://api.asaas.com/v3').replace(/\/$/, '');
   const value = Number(input.valueBRL);
   const name = String(input.name ?? '').trim().slice(0, 120);
 

@@ -164,14 +164,14 @@ describe('Deploy Connectors Security & Validation', () => {
   });
 });
 
-describe('MCP 25 Tools, Prompts & Canvas -> Maestro Compiler', () => {
-  it('exposes exactly 29 tools and 3 guided prompts over JSON-RPC', async () => {
-    expect(MCP_TOOLS).toHaveLength(29);
+describe('MCP 40 Tools, Prompts & Canvas -> Maestro Compiler', () => {
+  it('exposes exactly 40 tools and 3 guided prompts over JSON-RPC', async () => {
+    expect(MCP_TOOLS).toHaveLength(40);
     expect(MCP_PROMPTS).toHaveLength(3);
 
     const init = await invokeMcpRpc({ jsonrpc: '2.0', id: 1, method: 'initialize' });
     const initResult = init.result as { serverInfo: { version: string }; capabilities: Record<string, unknown> };
-    expect(initResult.serverInfo.version).toBe('2.6.0');
+    expect(initResult.serverInfo.version).toBe('3.5.0');
     expect(initResult.capabilities.prompts).toBeTruthy();
 
     const promptsList = await invokeMcpRpc({ jsonrpc: '2.0', id: 2, method: 'prompts/list' });

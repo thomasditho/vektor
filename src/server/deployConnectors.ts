@@ -1,4 +1,5 @@
 import { writeJsonAtomicSync } from './atomicJson.ts';
+import { resolveSecretFromEnvOrVault } from './credentialVault.ts';
 import fs from 'node:fs';
 import path from 'node:path';
 
@@ -69,9 +70,9 @@ export function removeNodeDeployBinding(funnelId: string, nodeId: string): boole
 }
 
 export function getDeployConnectorsHealth() {
-  const hasGithub = Boolean(process.env.GITHUB_TOKEN?.trim());
-  const hasVercel = Boolean(process.env.VERCEL_TOKEN?.trim());
-  const hasScreenshotApi = Boolean(process.env.PLAYWRIGHT_SCREENSHOT_API_URL?.trim());
+  const hasGithub = Boolean(resolveSecretFromEnvOrVault('GITHUB_TOKEN'));
+  const hasVercel = Boolean(resolveSecretFromEnvOrVault('VERCEL_TOKEN'));
+  const hasScreenshotApi = Boolean(resolveSecretFromEnvOrVault('PLAYWRIGHT_SCREENSHOT_API_URL'));
   return {
     github: {
       configured: hasGithub,
@@ -109,7 +110,7 @@ export async function fetchGitHubLatestCommit(repo: string, branch = 'main'): Pr
   url?: string;
   error?: string;
 }> {
-  const token = process.env.GITHUB_TOKEN?.trim();
+  const token = resolveSecretFromEnvOrVault('GITHUB_TOKEN');
   if (!token) {
     return { configured: false, error: 'Aguardando GITHUB_TOKEN no servidor.' };
   }
@@ -149,11 +150,11 @@ export async function fetchVercelLatestDeployment(projectId: string): Promise<{
   createdAt?: string;
   error?: string;
 }> {
-  const token = process.env.VERCEL_TOKEN?.trim();
+  const token = resolveSecretFromEnvOrVault('VERCEL_TOKEN');
   if (!token) {
     return { configured: false, error: 'Aguardando VERCEL_TOKEN no servidor.' };
   }
-  const teamId = process.env.VERCEL_TEAM_ID?.trim();
+  const teamId = resolveSecretFromEnvOrVault('VERCEL_TEAM_ID');
   const qs = new URLSearchParams({ projectId: projectId.trim(), limit: '1' });
   if (teamId) qs.set('teamId', teamId);
   const res = await fetch(`https://api.vercel.com/v6/deployments?${qs.toString()}`, {
@@ -194,7 +195,7 @@ export async function triggerVercelDeployHook(hookUrlOverride?: string): Promise
   jobId?: string;
   message: string;
 }> {
-  const rawUrl = (hookUrlOverride?.trim() || process.env.VERCEL_DEPLOY_HOOK_URL?.trim() || '');
+  const rawUrl = hookUrlOverride?.trim() || resolveSecretFromEnvOrVault('VERCEL_DEPLOY_HOOK_URL') || '';
   if (!rawUrl) {
     return {
       configured: false,
@@ -255,7 +256,7 @@ export async function triggerGitHubWorkflowDispatch(input: {
   status: 'succeeded' | 'awaiting_api' | 'failed';
   message: string;
 }> {
-  const token = process.env.GITHUB_TOKEN?.trim();
+  const token = resolveSecretFromEnvOrVault('GITHUB_TOKEN');
   if (!token) {
     return {
       configured: false,

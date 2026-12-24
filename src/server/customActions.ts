@@ -3,6 +3,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { writeJsonAtomicSync } from './atomicJson.ts';
 import { extractSafePathValue } from '../shared/universalMetrics.ts';
+import { resolveSecretFromEnvOrVault } from './credentialVault.ts';
 
 export type CustomHttpMethod = 'GET' | 'POST' | 'PUT' | 'PATCH' | 'DELETE';
 export type CustomHttpAuthType = 'none' | 'bearer_env' | 'header_env' | 'query_env';
@@ -89,6 +90,8 @@ const FORBIDDEN_ENV_VARS = new Set([
   'JWT_SECRET',
   'COOKIE_SECRET',
   'ENCRYPTION_KEY',
+  'VAULT_MASTER_KEY',
+  'REDIS_URL',
   'GEMINI_API_KEY',
   'GOOGLE_API_KEY',
   'APP_URL',
@@ -234,7 +237,7 @@ function toPublicAction(action: CustomHttpAction): CustomHttpActionPublic {
   const envConfigured =
     action.authType === 'none'
       ? true
-      : Boolean(action.authEnvVar && process.env[action.authEnvVar]?.trim());
+      : Boolean(action.authEnvVar && resolveSecretFromEnvOrVault(action.authEnvVar));
   return {
     ...action,
     envConfigured,
@@ -507,7 +510,7 @@ export async function executeCustomHttpAction(
 
   const secretValue =
     action.authType !== 'none' && action.authEnvVar
-      ? process.env[action.authEnvVar]?.trim()
+      ? resolveSecretFromEnvOrVault(action.authEnvVar)
       : undefined;
   const configured = action.authType === 'none' ? true : Boolean(secretValue);
 

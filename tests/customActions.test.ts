@@ -132,7 +132,7 @@ describe('Dynamic HTTP Connectors Security', () => {
 
 describe('MCP Dynamic Connectors & Maestro Integration', () => {
   it('supports full MCP lifecycle (list/register/execute/delete) and Maestro custom_http_action', async () => {
-    expect(MCP_TOOLS).toHaveLength(29);
+    expect(MCP_TOOLS).toHaveLength(40);
     delete process.env.TEST_EXT_CRM_KEY;
 
     const reg = (await executeMcpTool('register_custom_action', {

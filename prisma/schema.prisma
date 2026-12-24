@@ -649,3 +649,109 @@ model WebhookLog {
   @@index([provider, createdAt])
 }
 
+model CustomHttpAction {
+  id                  String    @id
+  name                String
+  description         String    @default("")
+  method              String    @default("POST")
+  urlTemplate         String
+  allowedHost         String
+  authType            String    @default("none")
+  authEnvVar          String?
+  authHeaderName      String?
+  authQueryParam      String?
+  staticHeaders       Json?
+  bodyTemplate        Json?
+  responseExtractPath String?
+  requiresApproval    Boolean   @default(false)
+  enabled             Boolean   @default(true)
+  lastExecutedAt      DateTime?
+  lastStatus          String?
+  createdAt           DateTime  @default(now())
+  updatedAt           DateTime  @updatedAt
+}
+
+model VaultSecret {
+  keyName       String   @id
+  providerLabel String   @default("Custom")
+  iv            String
+  authTag       String
+  ciphertext    String
+  updatedAt     DateTime @updatedAt
+}
+
+model OAuthConnection {
+  provider         String    @id
+  accountLabel     String?
+  scopes           String?
+  tokenKeyRef      String
+  refreshKeyRef    String?
+  expiresAt        DateTime?
+  connectedAt      DateTime  @default(now())
+  updatedAt        DateTime  @updatedAt
+}
+
+model WorkflowDefinition {
+  id                   String               @id
+  name                 String
+  description          String               @default("")
+  funnelId             String?
+  enabled              Boolean              @default(true)
+  cronSchedule         String?
+  lastCronMinute       String?
+  draftSteps           Json
+  publishedSteps       Json
+  publishedVersion     Int                  @default(0)
+  versions             Json
+  runsCount            Int                  @default(0)
+  succeededCount       Int                  @default(0)
+  failedCount          Int                  @default(0)
+  dlqCount             Int                  @default(0)
+  attributedRevenueBRL Float                @default(0)
+  conversionDeltaPct   Float                @default(0)
+  runs                 WorkflowRun[]
+  deadLetters          WorkflowDeadLetter[]
+  createdAt            DateTime             @default(now())
+  updatedAt            DateTime             @updatedAt
+
+  @@index([funnelId])
+  @@index([enabled])
+}
+
+model WorkflowRun {
+  id                   String             @id @default(cuid())
+  workflowId           String
+  workflow             WorkflowDefinition @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  workflowName         String
+  funnelId             String?
+  version              Int                @default(0)
+  mode                 String             @default("live")
+  status               String
+  triggerPayload       Json
+  stepOutputs          Json
+  traces               Json
+  failedStepId         String?
+  replayedFromRunId    String?
+  attributedRevenueBRL Float              @default(0)
+  startedAt            DateTime           @default(now())
+  finishedAt           DateTime           @default(now())
+
+  @@index([workflowId, startedAt])
+  @@index([status])
+}
+
+model WorkflowDeadLetter {
+  id           String             @id @default(cuid())
+  runId        String
+  workflowId   String
+  workflow     WorkflowDefinition @relation(fields: [workflowId], references: [id], onDelete: Cascade)
+  workflowName String
+  stepId       String
+  error        String
+  status       String             @default("open")
+  createdAt    DateTime           @default(now())
+  replayedAt   DateTime?
+
+  @@index([status, createdAt])
+}
+

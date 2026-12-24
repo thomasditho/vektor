@@ -35,6 +35,49 @@ import {
   upsertCustomHttpAction,
 } from './src/server/customActions.ts';
 import {
+  importCurlAsCustomAction,
+  importOpenApiAsCustomActions,
+} from './src/server/apiImporter.ts';
+import {
+  deleteVaultSecret,
+  getVaultStatus,
+  setVaultSecret,
+} from './src/server/credentialVault.ts';
+import {
+  deleteWorkflow,
+  executeWorkflow,
+  installAutomationTemplate,
+  listWorkflowsState,
+  publishWorkflowVersion,
+  recordWorkflowRevenue,
+  replayWorkflowRun,
+  rollbackWorkflowVersion,
+  startWorkflowCronScheduler,
+  upsertWorkflow,
+  type WorkflowStepDef,
+} from './src/server/workflowEngine.ts';
+import { AUTOMATION_TEMPLATES } from './src/shared/automationTemplates.ts';
+import {
+  approveAndExecuteDecisionCard,
+  generateDailyDecisionCards,
+} from './src/server/decisionCards.ts';
+import {
+  createNotionPage,
+  getExtraActionProvidersHealth,
+  sendDiscordWebhook,
+  sendSlackMessage,
+  sendTelegramMessage,
+} from './src/server/extraActionProviders.ts';
+import {
+  createOAuthAuthorizationUrl,
+  disconnectOAuthProvider,
+  handleOAuthCallback,
+  listOAuthProvidersStatus,
+  OAUTH_STATE_COOKIE,
+} from './src/server/oauthManager.ts';
+import { getQueueStorageStatus } from './src/server/queueStorage.ts';
+import { executeSingleWorkflowStep } from './src/server/workflowEngine.ts';
+import {
   previewWebhookMapping,
   processProviderWebhook,
   validateProviderToken,
@@ -440,6 +483,8 @@ function requireReadOnlyMediaAccess() {
 
 async function startServer() {
   const app = express();
+  // Trust upstream reverse proxy so Secure + SameSite=None cookies work inside the preview iframe
+  app.set('trust proxy', 1);
   app.use(
     express.json({
       limit: '4mb',
@@ -2063,6 +2108,293 @@ async function startServer() {
     }
   });
 
+  // cURL & OpenAPI Importer
+  app.post('/api/v1/actions/import/curl', requireScope('funnels:write'), (req, res) => {
+    try {
+      const result = importCurlAsCustomAction(String(req.body?.curl ?? ''), {
+        name: typeof req.body?.name === 'string' ? req.body.name : undefined,
+        dryRun: Boolean(req.body?.dryRun),
+        requiresApproval:
+          typeof req.body?.requiresApproval === 'boolean' ? req.body.requiresApproval : undefined,
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao importar cURL.' });
+    }
+  });
+
+  app.post('/api/v1/actions/import/openapi', requireScope('funnels:write'), (req, res) => {
+    try {
+      const result = importOpenApiAsCustomActions(req.body?.spec, {
+        maxEndpoints: req.body?.maxEndpoints !== undefined ? Number(req.body.maxEndpoints) : undefined,
+        authEnvVar: typeof req.body?.authEnvVar === 'string' ? req.body.authEnvVar : undefined,
+        dryRun: Boolean(req.body?.dryRun),
+      });
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao importar OpenAPI.' });
+    }
+  });
+
+  // Encrypted Credential Vault (AES-256-GCM keyed by VAULT_MASTER_KEY)
+  app.get('/api/v1/vault/status', (_req, res) => {
+    res.json(getVaultStatus());
+  });
+
+  app.post('/api/v1/vault/secrets', requireScope('funnels:write'), (req, res) => {
+    try {
+      const result = setVaultSecret({
+        keyName: String(req.body?.keyName ?? ''),
+        value: String(req.body?.value ?? ''),
+        providerLabel: typeof req.body?.providerLabel === 'string' ? req.body.providerLabel : undefined,
+      });
+      res.status(result.ok ? 201 : result.status === 'awaiting_env' ? 202 : 400).json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao salvar credencial no cofre.' });
+    }
+  });
+
+  app.delete('/api/v1/vault/secrets/:keyName', requireScope('funnels:write'), (req, res) => {
+    const deleted = deleteVaultSecret(String(req.params.keyName));
+    if (!deleted) {
+      res.status(404).json({ error: 'Credencial não encontrada no cofre.' });
+      return;
+    }
+    res.json({ deleted: true });
+  });
+
+  // Workflow Engine v2 (DAG, IF/Switch, Loop, Parallel, Retry, DLQ, Replay, Versioning & Revenue)
+  app.get('/api/v1/workflows', (_req, res) => {
+    res.json(listWorkflowsState());
+  });
+
+  app.get('/api/v1/workflows/templates', (_req, res) => {
+    res.json({ templates: AUTOMATION_TEMPLATES });
+  });
+
+  app.post('/api/v1/workflows/templates/:templateId/install', requireScope('funnels:write'), (req, res) => {
+    try {
+      const installed = installAutomationTemplate(String(req.params.templateId), {
+        funnelId: typeof req.body?.funnelId === 'string' ? req.body.funnelId : undefined,
+      });
+      res.status(201).json(installed);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao instalar template.' });
+    }
+  });
+
+  app.post('/api/v1/workflows', requireScope('funnels:write'), (req, res) => {
+    try {
+      const saved = upsertWorkflow({
+        id: typeof req.body?.id === 'string' ? req.body.id : undefined,
+        name: String(req.body?.name ?? ''),
+        description: typeof req.body?.description === 'string' ? req.body.description : undefined,
+        funnelId: typeof req.body?.funnelId === 'string' ? req.body.funnelId : undefined,
+        enabled: typeof req.body?.enabled === 'boolean' ? req.body.enabled : undefined,
+        cronSchedule: typeof req.body?.cronSchedule === 'string' ? req.body.cronSchedule : undefined,
+        steps: Array.isArray(req.body?.steps) ? (req.body.steps as WorkflowStepDef[]) : [],
+        publish: Boolean(req.body?.publish),
+      });
+      res.status(201).json({ workflow: saved });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao salvar workflow.' });
+    }
+  });
+
+  app.post('/api/v1/workflows/:id/publish', requireScope('funnels:write'), (req, res) => {
+    try {
+      const wf = publishWorkflowVersion(
+        String(req.params.id),
+        typeof req.body?.note === 'string' ? req.body.note : undefined,
+      );
+      res.json({ workflow: wf });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao publicar workflow.' });
+    }
+  });
+
+  app.post('/api/v1/workflows/:id/rollback', requireScope('funnels:write'), (req, res) => {
+    try {
+      const wf = rollbackWorkflowVersion(String(req.params.id), Number(req.body?.version ?? 0));
+      res.json({ workflow: wf });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao reverter versão.' });
+    }
+  });
+
+  app.post('/api/v1/workflows/:id/run', requireScope('funnels:write'), async (req, res) => {
+    try {
+      const run = await executeWorkflow(
+        String(req.params.id),
+        req.body?.triggerPayload && typeof req.body.triggerPayload === 'object'
+          ? (req.body.triggerPayload as Record<string, unknown>)
+          : {},
+        {
+          dryRun: Boolean(req.body?.dryRun),
+          useDraft: Boolean(req.body?.useDraft),
+          confirmed: req.body?.confirm === true,
+          attributedRevenueBRL:
+            req.body?.attributedRevenueBRL !== undefined ? Number(req.body.attributedRevenueBRL) : undefined,
+        },
+      );
+      res.json({ run });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao executar workflow.' });
+    }
+  });
+
+  app.post('/api/v1/workflows/runs/:runId/replay', requireScope('funnels:write'), async (req, res) => {
+    try {
+      const run = await replayWorkflowRun(String(req.params.runId), {
+        dryRun: Boolean(req.body?.dryRun),
+        confirmed: req.body?.confirm === true,
+      });
+      res.json({ run });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao reexecutar workflow.' });
+    }
+  });
+
+  app.post('/api/v1/workflows/:id/revenue', requireScope('funnels:write'), (req, res) => {
+    const wf = recordWorkflowRevenue(
+      String(req.params.id),
+      Number(req.body?.revenueBRL ?? 0),
+      req.body?.conversionDeltaPct !== undefined ? Number(req.body.conversionDeltaPct) : undefined,
+    );
+    if (!wf) {
+      res.status(404).json({ error: 'Workflow não encontrado.' });
+      return;
+    }
+    res.json({ workflow: wf });
+  });
+
+  app.delete('/api/v1/workflows/:id', requireScope('funnels:write'), (req, res) => {
+    const deleted = deleteWorkflow(String(req.params.id));
+    if (!deleted) {
+      res.status(404).json({ error: 'Workflow não encontrado.' });
+      return;
+    }
+    res.json({ deleted: true });
+  });
+
+  // Daily Decision Cards
+  app.get('/api/v1/decisions/daily', async (_req, res) => {
+    try {
+      const cards = await generateDailyDecisionCards();
+      res.json({ cards });
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erro ao gerar cartões de decisão.' });
+    }
+  });
+
+  app.post('/api/v1/decisions/daily/:cardId/approve', requireScope('funnels:write'), async (req, res) => {
+    try {
+      const result = await approveAndExecuteDecisionCard(String(req.params.cardId));
+      res.json(result);
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao aprovar cartão de decisão.' });
+    }
+  });
+
+  // Extra Native Connectors (Slack, Discord, Telegram, Notion)
+  app.get('/api/v1/actions/extras/health', (_req, res) => {
+    res.json({ providers: getExtraActionProvidersHealth() });
+  });
+
+  app.post('/api/v1/actions/extras/run', requireScope('funnels:write'), async (req, res) => {
+    try {
+      const provider = String(req.body?.provider ?? '').toLowerCase();
+      const params =
+        req.body?.params && typeof req.body.params === 'object'
+          ? (req.body.params as Record<string, unknown>)
+          : {};
+      const result =
+        provider === 'slack'
+          ? await sendSlackMessage({
+              channel: String(params.channel ?? ''),
+              text: String(params.text ?? ''),
+            })
+          : provider === 'discord'
+            ? await sendDiscordWebhook({
+                content: String(params.content ?? params.text ?? ''),
+                webhookUrlOverride: typeof params.webhookUrl === 'string' ? params.webhookUrl : undefined,
+              })
+            : provider === 'telegram'
+              ? await sendTelegramMessage({
+                  chatId: String(params.chatId ?? ''),
+                  text: String(params.text ?? ''),
+                })
+              : provider === 'notion'
+                ? await createNotionPage({
+                    databaseId: String(params.databaseId ?? ''),
+                    title: String(params.title ?? ''),
+                    bodyText: typeof params.bodyText === 'string' ? params.bodyText : undefined,
+                  })
+                : {
+                    configured: false,
+                    ok: false,
+                    status: 'failed' as const,
+                    provider,
+                    message: `Conector nativo desconhecido: "${provider}".`,
+                  };
+      res.status(result.ok ? 200 : result.status === 'awaiting_api' ? 202 : 400).json(result);
+    } catch (err: unknown) {
+      res.status(500).json({ error: err instanceof Error ? err.message : 'Erro ao executar conector.' });
+    }
+  });
+
+  // Single-step isolated debugging for Workflow v2
+  app.post('/api/v1/workflows/:id/steps/:stepId/test', requireScope('funnels:write'), async (req, res) => {
+    try {
+      const trace = await executeSingleWorkflowStep(
+        String(req.params.id),
+        String(req.params.stepId),
+        req.body?.triggerPayload && typeof req.body.triggerPayload === 'object'
+          ? (req.body.triggerPayload as Record<string, unknown>)
+          : {},
+        req.body?.mockStepOutputs && typeof req.body.mockStepOutputs === 'object'
+          ? (req.body.mockStepOutputs as Record<string, { data: unknown }>)
+          : {},
+        { dryRun: req.body?.dryRun !== false, confirmed: req.body?.confirm === true },
+      );
+      res.json({ trace });
+    } catch (err: unknown) {
+      res.status(400).json({ error: err instanceof Error ? err.message : 'Erro ao testar etapa.' });
+    }
+  });
+
+  // Queue / PostgreSQL Storage Status
+  app.get('/api/v1/queue/status', (_req, res) => {
+    res.json(getQueueStorageStatus());
+  });
+
+  // Third-Party OAuth 2.0 Popup Flow (iframe-safe, APP_URL redirect_uri, browser-bound CSRF state)
+  app.get('/api/v1/oauth/providers', (_req, res) => {
+    res.json(listOAuthProvidersStatus());
+  });
+
+  app.get('/api/v1/oauth/url/:provider', (req, res) => {
+    const out = createOAuthAuthorizationUrl(String(req.params.provider));
+    if (!out.ok || !out.nonce || !out.url) {
+      res.status(out.status === 'awaiting_env' ? 202 : 400).json(out);
+      return;
+    }
+    res.setHeader(
+      'Set-Cookie',
+      `${OAUTH_STATE_COOKIE}=${encodeURIComponent(out.nonce)}; HttpOnly; Secure; SameSite=None; Path=/auth/callback; Max-Age=600`,
+    );
+    res.json({ ok: true, status: 'ready', url: out.url, redirectUri: out.redirectUri });
+  });
+
+  app.get(['/auth/callback', '/auth/callback/'], async (req, res) => {
+    await handleOAuthCallback(req, res);
+  });
+
+  app.delete('/api/v1/oauth/:provider', requireScope('funnels:write'), (req, res) => {
+    const disconnected = disconnectOAuthProvider(String(req.params.provider));
+    res.json({ disconnected, provider: String(req.params.provider) });
+  });
+
   app.post('/api/v1/maestro/compile/:funnelId', requireScope('funnels:write'), async (req, res) => {
     try {
       const compiled = await compileFunnelToMaestro(String(req.params.funnelId), {
@@ -2237,6 +2569,7 @@ async function startServer() {
 
   app.listen(PORT, '0.0.0.0', () => {
     startMaestroWorker();
+    startWorkflowCronScheduler();
     startScheduledAutoBackup();
     console.log(`VektorFunnel server running on http://0.0.0.0:${PORT} (${getStorageMode()})`);
   });

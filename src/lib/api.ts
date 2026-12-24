@@ -1372,3 +1372,293 @@ export async function executeCustomActionApi(
   });
   return handleResponse(res);
 }
+
+// ============================================================================
+// Workflow Engine v2, cURL/OpenAPI Importer, Encrypted Vault & Decision Cards
+// ============================================================================
+export async function importCurlActionApi(payload: {
+  curl: string;
+  name?: string;
+  dryRun?: boolean;
+}): Promise<{
+  dryRun: boolean;
+  draft: { id: string; name: string; method: string; urlTemplate: string; authEnvVar?: string; warnings: string[]; redactedSecretsCount: number };
+  saved?: CustomHttpActionDTO;
+}> {
+  const res = await fetch('/api/v1/actions/import/curl', {
+    method: 'POST',
+    headers: getWorkspaceHeaders(),
+    body: JSON.stringify(payload),
+  });
+  return handleResponse(res);
+}
+
+export async function importOpenApiActionsApi(payload: {
+  spec: unknown;
+  maxEndpoints?: number;
+  authEnvVar?: string;
+  dryRun?: boolean;
+}): Promise<{
+  dryRun: boolean;
+  count: number;
+  drafts: Array<{ id: string; name: string; method: string; urlTemplate: string; warnings: string[] }>;
+  saved: CustomHttpActionDTO[];
+}> {
+  const res = await fetch('/api/v1/actions/import/openapi', {
+    method: 'POST',
+    headers: getWorkspaceHeaders(),
+    body: JSON.stringify(payload),
+  });
+  return handleResponse(res);
+}
+
+export interface VaultStatusDTO {
+  configured: boolean;
+  cipher: string;
+  entriesCount: number;
+  entries: Array<{ keyName: string; providerLabel: string; updatedAt: string }>;
+  providerCatalog: Array<{
+    id: string;
+    label: string;
+    authMode: string;
+    requiredEnv: string[];
+    connected: boolean;
+    note: string;
+  }>;
+  message: string;
+}
+
+export async function fetchVaultStatusApi(): Promise<VaultStatusDTO> {
+  const res = await fetch('/api/v1/vault/status', { headers: getWorkspaceHeaders() });
+  return handleResponse(res);
+}
+
+export async function saveVaultSecretApi(payload: {
+  keyName: string;
+  value: string;
+  providerLabel?: string;
+}): Promise<{ ok: boolean; status: string; message: string }> {
+  const res = await fetch('/api/v1/vault/secrets', {
+    method: 'POST',
+    headers: getWorkspaceHeaders(),
+    body: JSON.stringify(payload),
+  });
+  return handleResponse(res);
+}
+
+export async function deleteVaultSecretApi(keyName: string): Promise<{ deleted: boolean }> {
+  const res = await fetch(`/api/v1/vault/secrets/${encodeURIComponent(keyName)}`, {
+    method: 'DELETE',
+    headers: getWorkspaceHeaders(),
+  });
+  return handleResponse(res);
+}
+
+export interface WorkflowStateDTO {
+  workflows: Array<{
+    id: string;
+    name: string;
+    description: string;
+    enabled: boolean;
+    cronSchedule?: string;
+    publishedVersion: number;
+    draftSteps: Array<{ id: string; type: string; label: string }>;
+    revenueAttribution: {
+      runsCount: number;
+      succeededCount: number;
+      failedCount: number;
+      dlqCount: number;
+      attributedRevenueBRL: number;
+      conversionDeltaPct: number;
+    };
+    versions: Array<{ version: number; publishedAt: string }>;
+  }>;
+  runs: Array<{
+    id: string;
+    workflowId: string;
+    workflowName: string;
+    mode: string;
+    status: string;
+    failedStepId?: string;
+    traces: Array<{ stepId: string; label: string; status: string; durationMs: number; error?: string; branchTaken?: string }>;
+    startedAt: string;
+  }>;
+  dlq: Array<{
+    id: string;
+    runId: string;
+    workflowId: string;
+    workflowName: string;
+    stepId: string;
+    error: string;
+    status: string;
+    createdAt: string;
+  }>;
+  templatesCount: number;
+}
+
+export async function fetchWorkflowsApi(): Promise<WorkflowStateDTO> {
+  const res = await fetch('/api/v1/workflows', { headers: getWorkspaceHeaders() });
+  return handleResponse(res);
+}
+
+export async function installAutomationTemplateApi(
+  templateId: string,
+  funnelId?: string,
+): Promise<{ workflow: { id: string; name: string }; connectorsInstalled: number }> {
+  const res = await fetch(`/api/v1/workflows/templates/${encodeURIComponent(templateId)}/install`, {
+    method: 'POST',
+    headers: getWorkspaceHeaders(),
+    body: JSON.stringify({ funnelId }),
+  });
+  return handleResponse(res);
+}
+
+export async function runWorkflowApi(
+  workflowId: string,
+  triggerPayload: Record<string, unknown>,
+  options: { dryRun?: boolean; confirm?: boolean } = {},
+): Promise<{ run: WorkflowStateDTO['runs'][number] }> {
+  const res = await fetch(`/api/v1/workflows/${encodeURIComponent(workflowId)}/run`, {
+    method: 'POST',
+    headers: getWorkspaceHeaders(),
+    body: JSON.stringify({ triggerPayload, dryRun: options.dryRun, confirm: options.confirm }),
+  });
+  return handleResponse(res);
+}
+
+export async function replayWorkflowRunApi(
+  runId: string,
+  confirm = true,
+): Promise<{ run: WorkflowStateDTO['runs'][number] }> {
+  const res = await fetch(`/api/v1/workflows/runs/${encodeURIComponent(runId)}/replay`, {
+    method: 'POST',
+    headers: getWorkspaceHeaders(),
+    body: JSON.stringify({ confirm }),
+  });
+  return handleResponse(res);
+}
+
+export async function rollbackWorkflowApi(
+  workflowId: string,
+  version: number,
+): Promise<{ workflow: { id: string; publishedVersion: number } }> {
+  const res = await fetch(`/api/v1/workflows/${encodeURIComponent(workflowId)}/rollback`, {
+    method: 'POST',
+    headers: getWorkspaceHeaders(),
+    body: JSON.stringify({ version }),
+  });
+  return handleResponse(res);
+}
+
+export interface DecisionCardDTO {
+  id: string;
+  kind: string;
+  priority: 'alta' | 'media';
+  title: string;
+  diagnosis: string;
+  proposedActionLabel: string;
+  estimatedImpactLabel: string;
+  estimatedRevenueBRL?: number;
+}
+
+export async function fetchDailyDecisionCardsApi(): Promise<{ cards: DecisionCardDTO[] }> {
+  const res = await fetch('/api/v1/decisions/daily', { headers: getWorkspaceHeaders() });
+  return handleResponse(res);
+}
+
+export async function approveDecisionCardApi(cardId: string): Promise<{
+  ok: boolean;
+  summary: string;
+}> {
+  const res = await fetch(`/api/v1/decisions/daily/${encodeURIComponent(cardId)}/approve`, {
+    method: 'POST',
+    headers: getWorkspaceHeaders(),
+  });
+  return handleResponse(res);
+}
+
+export interface ExtraProviderDTO {
+  id: string;
+  label: string;
+  configured: boolean;
+  requiredEnv: string[];
+  description: string;
+}
+
+export interface QueueStorageStatusDTO {
+  mode: 'postgresql-prisma' | 'local-atomic-json';
+  databaseConfigured: boolean;
+  redisConfigured: boolean;
+  prismaModelsReady: string[];
+  notes: string;
+}
+
+export interface OAuthProvidersStatusDTO {
+  redirectUri: string;
+  providers: Array<{
+    id: string;
+    label: string;
+    clientConfigured: boolean;
+    tokenConnected: boolean;
+    requiredEnv: string[];
+    targetTokenEnv: string;
+    docsUrl: string;
+  }>;
+}
+
+export async function fetchExtraProvidersApi(): Promise<{ providers: ExtraProviderDTO[] }> {
+  const res = await fetch('/api/v1/actions/extras/health', { headers: getWorkspaceHeaders() });
+  return handleResponse(res);
+}
+
+export async function runExtraProviderApi(
+  provider: 'slack' | 'discord' | 'telegram' | 'notion',
+  params: Record<string, unknown>,
+): Promise<{
+  ok: boolean;
+  configured: boolean;
+  status: 'succeeded' | 'awaiting_api' | 'failed';
+  provider: string;
+  message: string;
+}> {
+  const res = await fetch('/api/v1/actions/extras/run', {
+    method: 'POST',
+    headers: getWorkspaceHeaders(),
+    body: JSON.stringify({ provider, params }),
+  });
+  return handleResponse(res);
+}
+
+export async function fetchQueueStorageStatusApi(): Promise<QueueStorageStatusDTO> {
+  const res = await fetch('/api/v1/queue/status', { headers: getWorkspaceHeaders() });
+  return handleResponse(res);
+}
+
+export async function fetchOAuthProvidersApi(): Promise<OAuthProvidersStatusDTO> {
+  const res = await fetch('/api/v1/oauth/providers', { headers: getWorkspaceHeaders() });
+  return handleResponse(res);
+}
+
+export async function requestOAuthConnectUrlApi(provider: string): Promise<{
+  ok: boolean;
+  status: string;
+  url?: string;
+  redirectUri: string;
+  message?: string;
+}> {
+  const res = await fetch(`/api/v1/oauth/url/${encodeURIComponent(provider)}`, {
+    headers: getWorkspaceHeaders(),
+    credentials: 'include',
+  });
+  return handleResponse(res);
+}
+
+export async function disconnectOAuthProviderApi(provider: string): Promise<{ disconnected: boolean }> {
+  const res = await fetch(`/api/v1/oauth/${encodeURIComponent(provider)}`, {
+    method: 'DELETE',
+    headers: getWorkspaceHeaders(),
+  });
+  return handleResponse(res);
+}
+
+
