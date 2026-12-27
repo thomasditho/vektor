@@ -6,13 +6,18 @@ import {
   formatBytes,
   getFunnelAssetUrl,
 } from '../lib/funnelAssetsApi.ts';
+import {
+  fetchPublicShareAssetTextPreview,
+  getPublicShareAssetUrl,
+} from '../lib/shareLinksApi.ts';
 
 interface AssetPreviewModalProps {
   asset: FunnelAssetRecord;
+  publicShare?: { token: string; unlockToken?: string | null };
   onClose: () => void;
 }
 
-export function AssetPreviewModal({ asset, onClose }: AssetPreviewModalProps) {
+export function AssetPreviewModal({ asset, publicShare, onClose }: AssetPreviewModalProps) {
   const [textContent, setTextContent] = useState<string | null>(null);
   const [textTruncated, setTextTruncated] = useState(false);
   const [loadingText, setLoadingText] = useState(false);
@@ -34,7 +39,15 @@ export function AssetPreviewModal({ asset, onClose }: AssetPreviewModalProps) {
     let active = true;
     if (!isTextCapable) return;
     setLoadingText(true);
-    fetchFunnelAssetTextPreview(asset.funnelId, asset.id)
+    const fetcher = publicShare
+      ? fetchPublicShareAssetTextPreview(
+          publicShare.token,
+          asset.funnelId,
+          asset.id,
+          publicShare.unlockToken,
+        )
+      : fetchFunnelAssetTextPreview(asset.funnelId, asset.id);
+    fetcher
       .then((res) => {
         if (!active) return;
         if (res) {
@@ -48,7 +61,7 @@ export function AssetPreviewModal({ asset, onClose }: AssetPreviewModalProps) {
     return () => {
       active = false;
     };
-  }, [asset.funnelId, asset.id, isTextCapable]);
+  }, [asset.funnelId, asset.id, isTextCapable, publicShare]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
@@ -58,8 +71,12 @@ export function AssetPreviewModal({ asset, onClose }: AssetPreviewModalProps) {
     return () => window.removeEventListener('keydown', onKey);
   }, [onClose]);
 
-  const inlineUrl = getFunnelAssetUrl(asset.funnelId, asset.id, false);
-  const downloadUrl = getFunnelAssetUrl(asset.funnelId, asset.id, true);
+  const inlineUrl = publicShare
+    ? getPublicShareAssetUrl(publicShare.token, asset.funnelId, asset.id, publicShare.unlockToken, false)
+    : getFunnelAssetUrl(asset.funnelId, asset.id, false);
+  const downloadUrl = publicShare
+    ? getPublicShareAssetUrl(publicShare.token, asset.funnelId, asset.id, publicShare.unlockToken, true)
+    : getFunnelAssetUrl(asset.funnelId, asset.id, true);
 
   return (
     <div

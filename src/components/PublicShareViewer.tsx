@@ -3,21 +3,24 @@ import {
   ArrowLeft,
   CheckCircle2,
   ChevronRight,
+  Download,
   ExternalLink,
+  Eye,
   FileCode2,
   FileDown,
+  FileText,
   GitBranch,
   Layers,
   List,
   Loader2,
   Lock,
-  Maximize2,
   MessageSquare,
-  Minus,
-  Plus,
+  TrendingUp,
   X,
 } from 'lucide-react';
+import { autoLayoutWithZones } from '../shared/autoLayout.ts';
 import {
+  computeLeadPath,
   computeSmartEdgeGeometry,
   getNodeDefaultDimensions,
 } from '../shared/funnelMath.ts';
@@ -30,6 +33,7 @@ import {
   type Funnel,
   type FunnelAssetRecord,
   type FunnelNode,
+  type LeadRecord,
   type NodeConfidenceLevel,
   type ProductRecord,
 } from '../shared/types.ts';
@@ -38,6 +42,7 @@ import type {
   PublicShareSnapshot,
   ShareReviewKind,
 } from '../shared/shareTypes.ts';
+import { formatBytes } from '../lib/funnelAssetsApi.ts';
 import { exportPresentationHtml, exportPresentationPdf } from '../lib/presentationExport.ts';
 import {
   fetchPublicShareSnapshot,
@@ -45,9 +50,14 @@ import {
   submitPublicShareReviewApi,
   unlockPublicShareApi,
 } from '../lib/shareLinksApi.ts';
+import { AssetPreviewModal } from './AssetPreviewModal.tsx';
+import { CanvasMinimap } from './canvas/CanvasMinimap.tsx';
 import { ExecutiveSummaryView } from './ExecutiveSummaryView.tsx';
+import { LeadPathBanner } from './LeadPathBanner.tsx';
 import { NodeCardBody } from './NodeCardBody.tsx';
 import { NodeCoverMediaStrip } from './NodeAssetsPanel.tsx';
+import { PublicShareBlueprintPanel } from './PublicShareBlueprintPanel.tsx';
+import { PublicShareCanvasDock } from './PublicShareCanvasDock.tsx';
 import { ShareMobileListView } from './ShareMobileListView.tsx';
 
 const ZONE_BG: Record<string, string> = {
@@ -66,6 +76,8 @@ const CATEGORY_LABELS: Record<string, string> = {
   social: 'Social',
   milestone: 'Marco',
 };
+
+const EMPTY_SET = new Set<string>();
 
 function safeHttpHref(raw?: string): string | null {
   if (!raw) return null;
@@ -93,9 +105,9 @@ function toAssetRecord(meta: PublicShareAssetMeta): FunnelAssetRecord {
     isCover: meta.isCover,
     inlineSafe: meta.inlineSafe,
     sizeBytes: meta.sizeBytes,
-    mimeType: '',
+    mimeType: meta.mimeType ?? '',
     folder: '',
-    relativePath: meta.originalName,
+    relativePath: meta.relativePath ?? meta.originalName,
     createdAt: '',
   };
 }
@@ -123,12 +135,24 @@ export function PublicShareViewer({ token }: { token: string }) {
     typeof window !== 'undefined' && window.innerWidth < 768 ? 'list' : 'canvas',
   );
   const [confidenceFilter, setConfidenceFilter] = useState<'all' | NodeConfidenceLevel>('all');
-  const initialViewAppliedRef = useRef(false);
+  const [showBlueprintDrawer, setShowBlueprintDrawer] = useState<boolean>(() =>
+    typeof window !== 'undefined' && window.innerWidth >= 1280,
+  );
+  const [canvasTool, setCanvasTool] = useState<'pan' | 'select'>('pan');
+  const [isAligned, setIsAligned] = useState(false);
+  const [hideBackEdges, setHideBackEdges] = useState(false);
+  const [activeTrace, setActiveTrace] = useState<
+    { kind: 'lead'; id: string } | { kind: 'node'; id: string } | null
+  >(null);
+  const [previewAsset, setPreviewAsset] = useState<FunnelAssetRecord | null>(null);
 
+  const initialViewAppliedRef = useRef(false);
   const [scale, setScale] = useState(0.72);
   const [pan, setPan] = useState({ x: 40, y: 40 });
   const stageRef = useRef<HTMLDivElement | null>(null);
   const worldRef = useRef<HTMLDivElement | null>(null);
+  const minimapRef = useRef<HTMLDivElement | null>(null);
+  const isDraggingMinimapRef = useRef(false);
   const dragRef = useRef<{ startX: number; startY: number; panX: number; panY: number } | null>(null);
 
   const [pdfBusy, setPdfBusy] = useState(false);
@@ -149,12 +173,15 @@ export function PublicShareViewer({ token }: { token: string }) {
         setNavStack((prev) => (prev.length > 0 ? prev : startId ? [startId] : []));
         if (!initialViewAppliedRef.current) {
           initialViewAppliedRef.current = true;
-          if (data.share.openInExecutiveSummary !== false) {
+          if (data.share.openInExecutiveSummary === true) {
             setViewMode('summary');
           } else {
             setViewMode(
               typeof window !== 'undefined' && window.innerWidth < 768 ? 'list' : 'canvas',
             );
+          }
+          if (data.share.showBlueprint === false) {
+            setShowBlueprintDrawer(false);
           }
         }
         document.title = `${data.share.title} — Visualização compartilhada`;
@@ -179,6 +206,14 @@ export function PublicShareViewer({ token }: { token: string }) {
   useEffect(() => {
     void loadSnapshot(unlockToken);
   }, [loadSnapshot, unlockToken]);
+
+  useEffect(() => {
+    const onPointerUp = () => {
+      isDraggingMinimapRef.current = false;
+    };
+    window.addEventListener('pointerup', onPointerUp);
+    return () => window.removeEventListener('pointerup', onPointerUp);
+  }, []);
 
   const handleUnlockSubmit = async () => {
     if (!passwordInput.trim()) return;
@@ -241,9 +276,26 @@ export function PublicShareViewer({ token }: { token: string }) {
     return snapshot.funnels[0] ?? null;
   }, [snapshot, activeFunnelId, funnelsById]);
 
+  // Client-side non-destructive auto-layout when "Alinhar" is active
+  const displayFunnel: Funnel | null = useMemo(() => {
+    if (!activeFunnel) return null;
+    if (!isAligned) return activeFunnel;
+    const result = autoLayoutWithZones(
+      activeFunnel.nodes ?? [],
+      activeFunnel.edges ?? [],
+      activeFunnel.zones ?? [],
+      true,
+    );
+    return {
+      ...activeFunnel,
+      nodes: result.nodes,
+      zones: result.zones,
+    };
+  }, [activeFunnel, isAligned]);
+
   const nodeMap = useMemo(
-    () => new Map((activeFunnel?.nodes ?? []).map((n) => [n.id, n])),
-    [activeFunnel],
+    () => new Map((displayFunnel?.nodes ?? []).map((n) => [n.id, n])),
+    [displayFunnel],
   );
 
   const products = useMemo<ProductRecord[]>(
@@ -270,15 +322,92 @@ export function PublicShareViewer({ token }: { token: string }) {
     [activeFunnel, snapshot],
   );
 
+  const activeBrandName = activeFunnel && snapshot
+    ? snapshot.brandNamesByFunnelId[activeFunnel.id]
+    : undefined;
+
+  const blueprintReport = useMemo(() => {
+    if (!snapshot || !displayFunnel || snapshot.share.showBlueprint === false) return null;
+    return buildPresentationBlueprint({
+      funnel: displayFunnel,
+      brand: activeBrandName ? ({ id: 'shared-brand', name: activeBrandName } as never) : undefined,
+      products,
+      brainItems: [],
+      brainTasks: [],
+      allFunnels: snapshot.funnels,
+      includeSubfunnels: snapshot.share.includeSubfunnels,
+    });
+  }, [snapshot, displayFunnel, activeBrandName, products]);
+
+  // Back-edges (right-to-left objection/retry loops)
+  const backEdgeIds = useMemo(() => {
+    const ids = new Set<string>();
+    for (const edge of displayFunnel?.edges ?? []) {
+      const src = nodeMap.get(edge.source);
+      const dst = nodeMap.get(edge.target);
+      if (!src || !dst) continue;
+      if (dst.x + 24 < src.x || edge.source === edge.target) {
+        ids.add(edge.id);
+      }
+    }
+    return ids;
+  }, [displayFunnel, nodeMap]);
+
+  // Active lead journey or simulated stage trace
+  const activeTraceLead: LeadRecord | null = useMemo(() => {
+    if (!activeTrace || !displayFunnel) return null;
+    if (activeTrace.kind === 'lead') {
+      return (displayFunnel.leads ?? []).find((l) => l.id === activeTrace.id) ?? null;
+    }
+    const targetNode = nodeMap.get(activeTrace.id);
+    if (!targetNode) return null;
+    return {
+      id: `sim-${targetNode.id}`,
+      funnelId: displayFunnel.id,
+      currentNodeId: targetNode.id,
+      name: `Percurso até “${targetNode.label}”`,
+      phone: '',
+      email: '',
+      stageStatus: 'em_conversa',
+      classification: 'morno',
+      owner: '',
+      nextStep: '',
+      dealValue: 0,
+      source: '',
+      anonymized: true,
+      createdAt: displayFunnel.updatedAt,
+      updatedAt: displayFunnel.updatedAt,
+    };
+  }, [activeTrace, displayFunnel, nodeMap]);
+
+  const leadPathResult = useMemo(
+    () =>
+      activeTraceLead && displayFunnel
+        ? computeLeadPath(
+            activeTraceLead,
+            displayFunnel.nodes ?? [],
+            displayFunnel.edges ?? [],
+          )
+        : null,
+    [activeTraceLead, displayFunnel],
+  );
+
   const bounds = useMemo(() => {
-    const nodes = activeFunnel?.nodes ?? [];
-    if (nodes.length === 0) {
+    const nodes = displayFunnel?.nodes ?? [];
+    const zones = displayFunnel?.zones ?? [];
+    if (nodes.length === 0 && zones.length === 0) {
       return { minX: 0, minY: 0, width: 960, height: 540 };
     }
     let minX = Infinity;
     let minY = Infinity;
     let maxX = -Infinity;
     let maxY = -Infinity;
+    for (const z of zones) {
+      minX = Math.min(minX, z.x);
+      minY = Math.min(minY, z.y);
+      maxX = Math.max(maxX, z.x + z.width);
+      maxY = Math.max(maxY, z.y + z.height);
+    }
     for (const n of nodes) {
       const dim = getNodeDefaultDimensions(n);
       minX = Math.min(minX, n.x);
@@ -293,7 +422,7 @@ export function PublicShareViewer({ token }: { token: string }) {
       width: Math.max(600, maxX - minX + pad * 2),
       height: Math.max(420, maxY - minY + pad * 2),
     };
-  }, [activeFunnel]);
+  }, [displayFunnel]);
 
   const fitToViewport = useCallback(() => {
     const el = stageRef.current;
@@ -301,7 +430,7 @@ export function PublicShareViewer({ token }: { token: string }) {
     const rect = el.getBoundingClientRect();
     if (rect.width <= 0 || rect.height <= 0) return;
     const nextScale = Math.max(
-      0.2,
+      0.18,
       Math.min(1.05, Math.min(rect.width / bounds.width, rect.height / bounds.height) * 0.92),
     );
     const renderedW = bounds.width * nextScale;
@@ -313,10 +442,15 @@ export function PublicShareViewer({ token }: { token: string }) {
     });
   }, [bounds]);
 
+  const canShowBlueprint = Boolean(snapshot && snapshot.share.showBlueprint !== false);
+  const isSideOpen = Boolean(
+    selectedNodeId || (viewMode === 'canvas' && canShowBlueprint && showBlueprintDrawer),
+  );
+
   useEffect(() => {
-    if (!activeFunnel || viewMode !== 'canvas') return;
+    if (!displayFunnel || viewMode !== 'canvas') return;
     const raf = requestAnimationFrame(fitToViewport);
-    const timer = setTimeout(fitToViewport, 80);
+    const timer = setTimeout(fitToViewport, 90);
     const onResize = () => fitToViewport();
     window.addEventListener('resize', onResize);
     return () => {
@@ -324,21 +458,25 @@ export function PublicShareViewer({ token }: { token: string }) {
       clearTimeout(timer);
       window.removeEventListener('resize', onResize);
     };
-  }, [activeFunnel, selectedNodeId, viewMode, fitToViewport]);
+  }, [displayFunnel, isSideOpen, isAligned, viewMode, fitToViewport]);
 
   useEffect(() => {
     const onKey = (e: KeyboardEvent) => {
-      if (e.key === 'Escape' && selectedNodeId) {
-        setSelectedNodeId(null);
+      if (e.key === 'Escape') {
+        if (previewAsset) setPreviewAsset(null);
+        else if (activeTrace) setActiveTrace(null);
+        else if (selectedNodeId) setSelectedNodeId(null);
       }
     };
     window.addEventListener('keydown', onKey);
     return () => window.removeEventListener('keydown', onKey);
-  }, [selectedNodeId]);
+  }, [previewAsset, activeTrace, selectedNodeId]);
 
   const navigateToFunnel = (id: string, pushToStack: boolean) => {
     if (!funnelsById.has(id)) return;
     setSelectedNodeId(null);
+    setActiveTrace(null);
+    setIsAligned(false);
     setActiveFunnelId(id);
     if (pushToStack) {
       setNavStack((prev) => (prev[prev.length - 1] === id ? prev : [...prev, id]));
@@ -356,7 +494,7 @@ export function PublicShareViewer({ token }: { token: string }) {
     const mx = e.clientX - rect.left;
     const my = e.clientY - rect.top;
     const delta = e.deltaY < 0 ? 1.12 : 0.89;
-    const nextScale = Math.max(0.2, Math.min(1.6, scale * delta));
+    const nextScale = Math.max(0.18, Math.min(1.8, scale * delta));
     const ratio = nextScale / scale;
     setScale(nextScale);
     setPan((prev) => ({
@@ -384,21 +522,22 @@ export function PublicShareViewer({ token }: { token: string }) {
   };
 
   const handleExport = async (kind: 'pdf' | 'html') => {
-    if (!snapshot || !activeFunnel || !snapshot.share.allowExport) return;
+    if (!snapshot || !displayFunnel || !snapshot.share.allowExport) return;
     setExportErr(null);
     if (kind === 'pdf') setPdfBusy(true);
     else setHtmlBusy(true);
     try {
-      const brandName = snapshot.brandNamesByFunnelId[activeFunnel.id];
-      const report = buildPresentationBlueprint({
-        funnel: activeFunnel,
-        brand: brandName ? ({ id: 'shared-brand', name: brandName } as never) : undefined,
-        products,
-        brainItems: [],
-        brainTasks: [],
-        allFunnels: snapshot.funnels,
-        includeSubfunnels: snapshot.share.includeSubfunnels,
-      });
+      const report =
+        blueprintReport ??
+        buildPresentationBlueprint({
+          funnel: displayFunnel,
+          brand: activeBrandName ? ({ id: 'shared-brand', name: activeBrandName } as never) : undefined,
+          products,
+          brainItems: [],
+          brainTasks: [],
+          allFunnels: snapshot.funnels,
+          includeSubfunnels: snapshot.share.includeSubfunnels,
+        });
       if (kind === 'pdf') {
         await exportPresentationPdf(report, worldRef.current);
       } else {
@@ -443,6 +582,8 @@ export function PublicShareViewer({ token }: { token: string }) {
       })
       .filter((x): x is { key: string; label: string; value: string } => x !== null);
   }, [selectedNode, selectedSpecDef]);
+
+  const publicSharePreviewCtx = useMemo(() => ({ token, unlockToken }), [token, unlockToken]);
 
   if (loading) {
     return (
@@ -490,7 +631,7 @@ export function PublicShareViewer({ token }: { token: string }) {
               onChange={(e) => setPasswordInput(e.target.value)}
               placeholder="Senha de acesso"
               autoFocus
-              className="w-full h-9 px-3 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/30"
+              className="w-full h-9 px-3 text-xs border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/20"
             />
             {unlockError && <div className="text-xs text-rose-700">{unlockError}</div>}
             <button
@@ -506,7 +647,7 @@ export function PublicShareViewer({ token }: { token: string }) {
     );
   }
 
-  if (errorMsg || !snapshot || !activeFunnel) {
+  if (errorMsg || !snapshot || !activeFunnel || !displayFunnel) {
     return (
       <div className="min-h-screen bg-[#F8FAFC] flex items-center justify-center p-6">
         <div className="max-w-md w-full bg-white border border-slate-200 rounded-xl p-8 text-center">
@@ -526,7 +667,7 @@ export function PublicShareViewer({ token }: { token: string }) {
 
   const noop = () => {};
   const share = snapshot.share;
-  const activeBrandName = snapshot.brandNamesByFunnelId[activeFunnel.id];
+  const activeCurrency = (displayFunnel.currency ?? 'BRL') as 'BRL' | 'USD';
   const selectedSafeUrl = safeHttpHref(selectedNode?.url);
   const selectedProduct = selectedNode?.productId ? productById.get(selectedNode.productId) : undefined;
   const selectedChildFunnel =
@@ -538,15 +679,26 @@ export function PublicShareViewer({ token }: { token: string }) {
   const safeBrandColor =
     share.brandColor && /^#[0-9a-fA-F]{6}$/.test(share.brandColor) ? share.brandColor : '#0F172A';
 
+  const activeTraceKey = activeTrace ? `${activeTrace.kind}:${activeTrace.id}` : null;
+  const selectedNodeIds = selectedNodeId ? [selectedNodeId] : [];
+  const dimmedByConfidenceNodeIds = new Set<string>(
+    confidenceFilter === 'all'
+      ? []
+      : (displayFunnel.nodes ?? [])
+          .filter((n) => !nodeMatchesConfidenceFilter(n, confidenceFilter))
+          .map((n) => n.id),
+  );
+
   return (
     <div className="fixed inset-0 bg-[#F8FAFC] flex flex-col overflow-hidden text-slate-900">
       {/* Isolated Read-Only Header */}
-      <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-4 sm:px-5 flex items-center justify-between gap-4">
+      <header className="h-14 shrink-0 bg-white border-b border-slate-200 px-4 sm:px-5 flex items-center justify-between gap-3">
         <div className="flex items-center gap-3 min-w-0">
           {safeBrandLogoUrl ? (
             <img
               src={safeBrandLogoUrl}
               alt={share.brandName || share.title}
+              referrerPolicy="no-referrer"
               className="w-8 h-8 rounded-lg object-contain border border-slate-200 bg-white shrink-0"
             />
           ) : (
@@ -582,7 +734,7 @@ export function PublicShareViewer({ token }: { token: string }) {
               {snapshot.funnels.length > 1 && (
                 <>
                   <span aria-hidden="true">·</span>
-                  <span className="tabular-nums">{snapshot.funnels.length} fluxos liberados</span>
+                  <span className="tabular-nums">{snapshot.funnels.length} fluxos</span>
                 </>
               )}
               {share.expiresAt && (
@@ -597,25 +749,25 @@ export function PublicShareViewer({ token }: { token: string }) {
           </div>
         </div>
 
-        <div className="flex items-center gap-2 shrink-0">
+        <div className="flex items-center gap-1.5 sm:gap-2 shrink-0">
           {snapshot.funnels.length > 1 && (
-            <label className="sr-only" htmlFor="share-funnel-select">
-              Selecionar fluxo
-            </label>
-          )}
-          {snapshot.funnels.length > 1 && (
-            <select
-              id="share-funnel-select"
-              value={activeFunnel.id}
-              onChange={(e) => navigateToFunnel(e.target.value, false)}
-              className="h-8 max-w-[210px] px-2.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/30 truncate"
-            >
-              {snapshot.funnels.map((f) => (
-                <option key={f.id} value={f.id}>
-                  {f.name}
-                </option>
-              ))}
-            </select>
+            <>
+              <label className="sr-only" htmlFor="share-funnel-select">
+                Selecionar fluxo
+              </label>
+              <select
+                id="share-funnel-select"
+                value={activeFunnel.id}
+                onChange={(e) => navigateToFunnel(e.target.value, false)}
+                className="hidden lg:block h-8 max-w-[200px] px-2.5 text-xs font-medium text-slate-700 bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15 truncate"
+              >
+                {snapshot.funnels.map((f) => (
+                  <option key={f.id} value={f.id}>
+                    {f.name}
+                  </option>
+                ))}
+              </select>
+            </>
           )}
 
           <nav
@@ -664,12 +816,31 @@ export function PublicShareViewer({ token }: { token: string }) {
             })}
           </nav>
 
+          {canShowBlueprint && viewMode === 'canvas' && (
+            <button
+              type="button"
+              onClick={() => {
+                if (selectedNodeId) setSelectedNodeId(null);
+                setShowBlueprintDrawer((v) => !v);
+              }}
+              className={`px-2.5 py-1.5 text-xs font-medium rounded-lg border flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+                showBlueprintDrawer && !selectedNodeId
+                  ? 'bg-slate-900 text-white border-slate-900'
+                  : 'bg-white text-slate-700 border-slate-200 hover:bg-slate-50'
+              }`}
+            >
+              <TrendingUp className="w-3.5 h-3.5" />
+              <span className="hidden md:inline">Blueprint</span>
+            </button>
+          )}
+
           {share.allowExport && (
             <>
               <button
                 type="button"
                 onClick={() => void handleExport('pdf')}
                 disabled={pdfBusy}
+                title="Baixar apresentação em PDF"
                 className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 disabled:opacity-60 border border-slate-200 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
                 {pdfBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileDown className="w-3.5 h-3.5" />}
@@ -679,6 +850,7 @@ export function PublicShareViewer({ token }: { token: string }) {
                 type="button"
                 onClick={() => void handleExport('html')}
                 disabled={htmlBusy}
+                title="Baixar página HTML interativa"
                 className="px-2.5 py-1.5 text-xs font-medium text-slate-700 bg-white hover:bg-slate-50 disabled:opacity-60 border border-slate-200 rounded-lg flex items-center gap-1.5 cursor-pointer whitespace-nowrap shrink-0"
               >
                 {htmlBusy ? <Loader2 className="w-3.5 h-3.5 animate-spin" /> : <FileCode2 className="w-3.5 h-3.5" />}
@@ -732,7 +904,7 @@ export function PublicShareViewer({ token }: { token: string }) {
 
       {/* Confidence filter strip for Map & List views */}
       {(viewMode === 'canvas' || viewMode === 'list') && (() => {
-        const nodes = activeFunnel.nodes ?? [];
+        const nodes = displayFunnel.nodes ?? [];
         const counts = {
           all: nodes.length,
           fact: nodes.filter((n) => n.confidence === 'fact').length,
@@ -766,7 +938,8 @@ export function PublicShareViewer({ token }: { token: string }) {
                       : 'text-slate-600 hover:bg-slate-100'
                   }`}
                 >
-                  {opt.label} <span className={active ? 'text-slate-300' : 'text-slate-400'}>{opt.count}</span>
+                  {opt.label}{' '}
+                  <span className={active ? 'text-slate-300' : 'text-slate-400'}>{opt.count}</span>
                 </button>
               );
             })}
@@ -774,13 +947,13 @@ export function PublicShareViewer({ token }: { token: string }) {
         );
       })()}
 
-      {/* Main Split: Summary / Approvals / List / Interactive Canvas + Optional Read-Only Details Drawer */}
+      {/* Main Split: Summary / Approvals / List / Interactive Canvas + Right Drawer (Card Detail or Blueprint) */}
       <div className="flex-1 flex min-h-0 relative overflow-hidden">
         {viewMode === 'summary' ? (
           <div className="flex-1 overflow-y-auto bg-[#F8FAFC]">
             <ExecutiveSummaryView
               mode="share"
-              rootFunnel={activeFunnel}
+              rootFunnel={displayFunnel}
               scopeFunnels={snapshot.funnels}
               brandName={share.brandName || activeBrandName}
               brandColor={safeBrandColor}
@@ -912,7 +1085,7 @@ export function PublicShareViewer({ token }: { token: string }) {
           <ShareMobileListView
             token={token}
             unlockToken={unlockToken}
-            funnel={activeFunnel}
+            funnel={displayFunnel}
             assets={activeAssets}
             reviews={snapshot.reviews ?? []}
             showMetrics={share.showMetrics}
@@ -924,585 +1097,773 @@ export function PublicShareViewer({ token }: { token: string }) {
             authorizedFunnelIds={new Set(funnelsById.keys())}
           />
         ) : (
-        <div
-          ref={stageRef}
-          onWheel={handleWheel}
-          onMouseDown={handleMouseDown}
-          onMouseMove={handleMouseMove}
-          onMouseUp={handleMouseUp}
-          onMouseLeave={handleMouseUp}
-          onClick={() => setSelectedNodeId(null)}
-          className="flex-1 relative overflow-hidden cursor-grab active:cursor-grabbing"
-          style={{
-            backgroundImage: 'radial-gradient(rgba(148, 163, 184, 0.35) 1px, transparent 1px)',
-            backgroundSize: '22px 22px',
-          }}
-        >
           <div
-            ref={worldRef}
+            ref={stageRef}
+            onWheel={handleWheel}
+            onMouseDown={handleMouseDown}
+            onMouseMove={handleMouseMove}
+            onMouseUp={handleMouseUp}
+            onMouseLeave={handleMouseUp}
+            onClick={() => setSelectedNodeId(null)}
+            className={`flex-1 relative overflow-hidden select-none ${
+              canvasTool === 'pan' ? 'cursor-grab active:cursor-grabbing' : 'cursor-default'
+            }`}
             style={{
-              position: 'absolute',
-              left: 0,
-              top: 0,
-              transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})`,
-              transformOrigin: '0 0',
-              willChange: 'transform',
+              backgroundImage: 'radial-gradient(rgba(148, 163, 184, 0.35) 1px, transparent 1px)',
+              backgroundSize: '22px 22px',
             }}
           >
-            {/* Zones */}
-            {(activeFunnel.zones ?? []).map((zone) => (
-              <div
-                key={zone.id}
-                style={{
-                  position: 'absolute',
-                  left: zone.x,
-                  top: zone.y,
-                  width: zone.width,
-                  height: zone.height,
-                }}
-                className={`rounded-2xl border border-dashed ${ZONE_BG[zone.color ?? 'slate'] ?? ZONE_BG.slate} pointer-events-none`}
-              >
-                <div className="px-4 py-2 text-xs font-semibold opacity-80">{zone.label}</div>
-              </div>
-            ))}
-
-            {/* Edges */}
-            <svg
-              style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible', pointerEvents: 'none' }}
-              width={1}
-              height={1}
+            <div
+              ref={worldRef}
+              style={{
+                position: 'absolute',
+                left: 0,
+                top: 0,
+                transform: `translate(${pan.x}px, ${pan.y}px) scale(${scale})`,
+                transformOrigin: '0 0',
+                willChange: 'transform',
+              }}
             >
-              <defs>
-                <marker id="share-arrow-default" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#94A3B8" />
-                </marker>
-                <marker id="share-arrow-positive" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#10B981" />
-                </marker>
-                <marker id="share-arrow-negative" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#F43F5E" />
-                </marker>
-                <marker id="share-arrow-recovery" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                  <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706" />
-                </marker>
-              </defs>
-              {(activeFunnel.edges ?? []).map((edge) => {
-                const src = nodeMap.get(edge.source);
-                const dst = nodeMap.get(edge.target);
-                if (!src || !dst) return null;
-                const edgeMatches =
-                  confidenceFilter === 'all' ||
-                  nodeMatchesConfidenceFilter(src, confidenceFilter) ||
-                  nodeMatchesConfidenceFilter(dst, confidenceFilter);
-                const geo = computeSmartEdgeGeometry(
-                  src,
-                  dst,
-                  getNodeDefaultDimensions(src),
-                  getNodeDefaultDimensions(dst),
-                  edge.sourcePort,
-                  edge.targetPort,
+              {/* Zones */}
+              {(displayFunnel.zones ?? []).map((zone) => (
+                <div
+                  key={zone.id}
+                  style={{
+                    position: 'absolute',
+                    left: zone.x,
+                    top: zone.y,
+                    width: zone.width,
+                    height: zone.height,
+                  }}
+                  className={`rounded-2xl border border-dashed ${ZONE_BG[zone.color ?? 'slate'] ?? ZONE_BG.slate} pointer-events-none`}
+                >
+                  <div className="px-4 py-2 text-xs font-semibold opacity-80">{zone.label}</div>
+                </div>
+              ))}
+
+              {/* Smart Bezier Edges */}
+              <svg
+                style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible', pointerEvents: 'none' }}
+                width={1}
+                height={1}
+              >
+                <defs>
+                  <marker id="share-arrow-default" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#94A3B8" />
+                  </marker>
+                  <marker id="share-arrow-positive" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#10B981" />
+                  </marker>
+                  <marker id="share-arrow-negative" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#F43F5E" />
+                  </marker>
+                  <marker id="share-arrow-recovery" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706" />
+                  </marker>
+                  <marker id="share-arrow-trace" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#09090B" />
+                  </marker>
+                </defs>
+
+                {(displayFunnel.edges ?? []).map((edge) => {
+                  if (hideBackEdges && backEdgeIds.has(edge.id)) return null;
+                  const src = nodeMap.get(edge.source);
+                  const dst = nodeMap.get(edge.target);
+                  if (!src || !dst) return null;
+
+                  const edgeMatches =
+                    confidenceFilter === 'all' ||
+                    nodeMatchesConfidenceFilter(src, confidenceFilter) ||
+                    nodeMatchesConfidenceFilter(dst, confidenceFilter);
+                  const isInTrace = Boolean(leadPathResult && leadPathResult.edgeIds.has(edge.id));
+                  const isDimmedByTrace = Boolean(leadPathResult && !isInTrace);
+
+                  const geo = computeSmartEdgeGeometry(
+                    src,
+                    dst,
+                    getNodeDefaultDimensions(src),
+                    getNodeDefaultDimensions(dst),
+                    edge.sourcePort,
+                    edge.targetPort,
+                  );
+                  const kind = edge.edgeKind ?? 'default';
+                  const isBack = backEdgeIds.has(edge.id);
+                  const stroke = isInTrace
+                    ? '#09090B'
+                    : isDimmedByTrace
+                      ? '#CBD5E1'
+                      : kind === 'positive'
+                        ? '#10B981'
+                        : kind === 'negative'
+                          ? '#F43F5E'
+                          : kind === 'recovery'
+                            ? '#D97706'
+                            : '#94A3B8';
+                  const opacity = isInTrace
+                    ? 1
+                    : isDimmedByTrace
+                      ? 0.25
+                      : !edgeMatches
+                        ? 0.16
+                        : isBack
+                          ? 0.55
+                          : 0.92;
+
+                  return (
+                    <path
+                      key={edge.id}
+                      d={geo.pathD}
+                      fill="none"
+                      stroke={stroke}
+                      strokeOpacity={opacity}
+                      strokeWidth={isInTrace ? 3 : isBack ? 1.7 : 2.1}
+                      strokeDasharray={kind === 'recovery' || isBack ? '6 5' : undefined}
+                      markerEnd={`url(#${isInTrace ? 'share-arrow-trace' : `share-arrow-${kind}`})`}
+                    />
+                  );
+                })}
+              </svg>
+
+              {/* Real Read-Only Cards */}
+              {(displayFunnel.nodes ?? []).map((node) => {
+                const dim = getNodeDefaultDimensions(node);
+                const isSelected = selectedNodeId === node.id;
+                const linkedProduct = node.productId ? productById.get(node.productId) : undefined;
+                const dossierCount = share.showDossier
+                  ? (node.dossier?.creatives?.length ?? 0) +
+                    (node.dossier?.scripts?.length ?? 0) +
+                    (node.dossier?.testHistory?.length ?? 0)
+                  : 0;
+                const nodeFiles = activeAssets.filter((a) => a.nodeId === node.id);
+                const coverMeta =
+                  (node.coverAssetId ? nodeFiles.find((a) => a.id === node.coverAssetId) : undefined) ??
+                  nodeFiles.find((a) => a.isCover);
+                const authorizedChild =
+                  node.childFunnelId && funnelsById.has(node.childFunnelId)
+                    ? funnelsById.get(node.childFunnelId)
+                    : undefined;
+
+                const matchesConfidence = nodeMatchesConfidenceFilter(node, confidenceFilter);
+                const isInTrace = Boolean(leadPathResult && leadPathResult.nodeIds.has(node.id));
+                const isTraceTarget = Boolean(
+                  leadPathResult && leadPathResult.currentNode?.id === node.id,
                 );
-                const kind = edge.edgeKind ?? 'default';
-                const stroke =
-                  kind === 'positive'
-                    ? '#10B981'
-                    : kind === 'negative'
-                      ? '#F43F5E'
-                      : kind === 'recovery'
-                        ? '#D97706'
-                        : '#94A3B8';
+                const isDimmedByTrace = Boolean(leadPathResult && !isInTrace);
+
                 return (
-                  <path
-                    key={edge.id}
-                    d={geo.pathD}
-                    fill="none"
-                    stroke={stroke}
-                    strokeOpacity={edgeMatches ? 1 : 0.18}
-                    strokeWidth={2.2}
-                    strokeDasharray={kind === 'recovery' ? '6 5' : undefined}
-                    markerEnd={`url(#share-arrow-${kind})`}
-                  />
+                  <div
+                    key={node.id}
+                    data-share-card="true"
+                    onClick={(e) => {
+                      e.stopPropagation();
+                      setSelectedNodeId(node.id);
+                    }}
+                    style={{ position: 'absolute', left: node.x, top: node.y, width: dim.width }}
+                    className={`rounded-xl bg-white border transition-all cursor-pointer ${
+                      isTraceTarget || isSelected
+                        ? 'border-slate-900 ring-2 ring-slate-900/20 shadow-md'
+                        : isInTrace
+                          ? 'border-slate-700 ring-1 ring-slate-900/15 shadow-sm'
+                          : 'border-slate-200 hover:border-slate-400 shadow-sm'
+                    } ${
+                      isDimmedByTrace
+                        ? 'opacity-25 hover:opacity-80'
+                        : matchesConfidence
+                          ? 'opacity-100'
+                          : 'opacity-25 hover:opacity-80'
+                    }`}
+                  >
+                    <div className="pointer-events-none">
+                      {coverMeta && coverMeta.kind === 'image' && coverMeta.inlineSafe && (
+                        <NodeCoverMediaStrip
+                          coverAsset={toAssetRecord(coverMeta)}
+                          assetsCount={nodeFiles.length}
+                          srcOverride={getPublicShareAssetUrl(token, activeFunnel.id, coverMeta.id, unlockToken)}
+                        />
+                      )}
+                      <NodeCardBody
+                        node={node}
+                        isEditingTitle={false}
+                        editingTitleValue={node.label}
+                        onStartEditTitle={noop}
+                        onChangeTitleValue={noop}
+                        onCommitTitle={noop}
+                        onCancelTitle={noop}
+                        linkedProductName={linkedProduct?.name}
+                        dossierCount={dossierCount}
+                      />
+                    </div>
+                    {(() => {
+                      const nReviews = snapshot.reviews.filter(
+                        (r) => r.funnelId === activeFunnel.id && r.nodeId === node.id,
+                      );
+                      if (nReviews.length === 0) return null;
+                      const isApproved = nReviews.some((r) => r.kind === 'approved');
+                      return (
+                        <div className="px-3 py-1.5 border-t border-slate-100 text-[10.5px] text-slate-600 flex items-center justify-between gap-2">
+                          <span className="flex items-center gap-1 tabular-nums">
+                            <MessageSquare className="w-3 h-3 text-slate-400" />
+                            {nReviews.length} feedback{nReviews.length === 1 ? '' : 's'}
+                          </span>
+                          {isApproved && (
+                            <span className="flex items-center gap-1 text-emerald-700 font-medium">
+                              <CheckCircle2 className="w-3 h-3" />
+                              Aprovada
+                            </span>
+                          )}
+                        </div>
+                      );
+                    })()}
+                    {authorizedChild && (
+                      <button
+                        type="button"
+                        onClick={(e) => {
+                          e.stopPropagation();
+                          navigateToFunnel(authorizedChild.id, true);
+                        }}
+                        className="w-full px-3 py-2 border-t border-slate-100 bg-slate-50 hover:bg-slate-100 text-xs font-medium text-slate-700 hover:text-slate-900 rounded-b-xl flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                      >
+                        <span className="flex items-center gap-1.5 truncate">
+                          <Layers className="w-3.5 h-3.5 shrink-0" />
+                          <span className="truncate">Abrir subfunil: {authorizedChild.name}</span>
+                        </span>
+                        <ChevronRight className="w-3.5 h-3.5 shrink-0" />
+                      </button>
+                    )}
+                  </div>
                 );
               })}
-            </svg>
 
-            {/* Real Read-Only Cards */}
-            {(activeFunnel.nodes ?? []).map((node) => {
-              const dim = getNodeDefaultDimensions(node);
-              const isSelected = selectedNodeId === node.id;
-              const linkedProduct = node.productId ? productById.get(node.productId) : undefined;
-              const dossierCount = share.showDossier
-                ? (node.dossier?.creatives?.length ?? 0) +
-                  (node.dossier?.scripts?.length ?? 0) +
-                  (node.dossier?.testHistory?.length ?? 0)
-                : 0;
-              const nodeFiles = activeAssets.filter((a) => a.nodeId === node.id);
-              const coverMeta =
-                (node.coverAssetId ? nodeFiles.find((a) => a.id === node.coverAssetId) : undefined) ??
-                nodeFiles.find((a) => a.isCover);
-              const authorizedChild =
-                node.childFunnelId && funnelsById.has(node.childFunnelId)
-                  ? funnelsById.get(node.childFunnelId)
-                  : undefined;
+              {/* Clean Edge Labels above cards */}
+              <svg
+                style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible', pointerEvents: 'none', zIndex: 10 }}
+                width={1}
+                height={1}
+              >
+                {(displayFunnel.edges ?? []).map((edge) => {
+                  if (hideBackEdges && backEdgeIds.has(edge.id)) return null;
+                  const src = nodeMap.get(edge.source);
+                  const dst = nodeMap.get(edge.target);
+                  if (!src || !dst) return null;
 
-              const matchesConfidence = nodeMatchesConfidenceFilter(node, confidenceFilter);
-              return (
-                <div
-                  key={node.id}
-                  data-share-card="true"
-                  onClick={(e) => {
-                    e.stopPropagation();
-                    setSelectedNodeId(node.id);
-                  }}
-                  style={{ position: 'absolute', left: node.x, top: node.y, width: dim.width }}
-                  className={`rounded-xl bg-white border transition-all cursor-pointer ${
-                    isSelected
-                      ? 'border-blue-600 ring-2 ring-blue-500/20 shadow-md'
-                      : 'border-slate-200 hover:border-blue-400 shadow-sm'
-                  } ${matchesConfidence ? 'opacity-100' : 'opacity-25 hover:opacity-80'}`}
-                >
-                  <div className="pointer-events-none">
-                    {coverMeta && (
-                      <NodeCoverMediaStrip
-                        coverAsset={toAssetRecord(coverMeta)}
-                        assetsCount={nodeFiles.length}
-                        srcOverride={getPublicShareAssetUrl(token, activeFunnel.id, coverMeta.id, unlockToken)}
+                  const isInTrace = Boolean(leadPathResult && leadPathResult.edgeIds.has(edge.id));
+                  const isDimmedByTrace = Boolean(leadPathResult && !isInTrace);
+                  if (isDimmedByTrace) return null;
+
+                  const labelText = edge.label?.trim();
+                  const hasVolume = typeof edge.volume === 'number' && edge.volume > 0;
+                  const rateNum = typeof edge.conversionRate === 'number' ? edge.conversionRate : null;
+                  const rateText =
+                    share.showMetrics && rateNum !== null && (hasVolume || rateNum > 0 || !labelText)
+                      ? `${rateNum.toFixed(0)}%${hasVolume ? ` · ${edge.volume!.toLocaleString('pt-BR')}` : ''}`
+                      : '';
+                  const combined = [labelText, rateText].filter(Boolean).join(' · ');
+                  if (!combined) return null;
+
+                  const geo = computeSmartEdgeGeometry(
+                    src,
+                    dst,
+                    getNodeDefaultDimensions(src),
+                    getNodeDefaultDimensions(dst),
+                    edge.sourcePort,
+                    edge.targetPort,
+                  );
+                  const displayText = combined.length > 30 ? `${combined.slice(0, 29)}…` : combined;
+                  const w = Math.max(44, Math.min(220, displayText.length * 6.3 + 16));
+                  const textColor = isInTrace
+                    ? '#FFFFFF'
+                    : edge.edgeKind === 'positive'
+                      ? '#047857'
+                      : edge.edgeKind === 'negative'
+                        ? '#E11D48'
+                        : edge.edgeKind === 'recovery'
+                          ? '#B45309'
+                          : '#334155';
+                  return (
+                    <g key={`lbl-${edge.id}`} transform={`translate(${geo.midX}, ${geo.midY})`}>
+                      <rect
+                        x={-w / 2}
+                        y={-11}
+                        width={w}
+                        height={22}
+                        rx={6}
+                        fill={isInTrace ? '#09090B' : '#FFFFFF'}
+                        stroke={isInTrace ? '#09090B' : '#CBD5E1'}
+                        strokeWidth={1}
                       />
+                      <text
+                        textAnchor="middle"
+                        dominantBaseline="central"
+                        fontSize={10.5}
+                        fontWeight={600}
+                        fill={textColor}
+                        fontFamily="JetBrains Mono, ui-monospace, monospace"
+                      >
+                        {displayText}
+                      </text>
+                    </g>
+                  );
+                })}
+              </svg>
+            </div>
+
+            {/* Quiet Top-Left Context Indicator */}
+            <div className="hidden sm:flex absolute top-3 left-4 bg-white/95 border border-slate-200 rounded-lg px-3 py-1.5 text-[11px] text-slate-600 font-medium pointer-events-none">
+              {(displayFunnel.nodes ?? []).length} etapas · {(displayFunnel.edges ?? []).length} conexões
+              {isAligned ? ' · Alinhado' : ''}
+              {' · Clique em um card para consultar'}
+            </div>
+
+            {/* Full Obsidian Bottom Dock matching main canvas */}
+            <PublicShareCanvasDock
+              tool={canvasTool}
+              onChangeTool={setCanvasTool}
+              zoom={scale}
+              onZoomChange={(next) => setScale(next)}
+              onFitView={fitToViewport}
+              onResetZoom={() => {
+                setScale(1);
+                setPan({ x: 60, y: 60 });
+              }}
+              isAligned={isAligned}
+              onToggleAlign={() => setIsAligned((v) => !v)}
+              hideBackEdges={hideBackEdges}
+              onToggleHideBackEdges={() => setHideBackEdges((v) => !v)}
+              backEdgesCount={backEdgeIds.size}
+              leads={displayFunnel.leads ?? []}
+              nodes={displayFunnel.nodes ?? []}
+              activeTraceKey={activeTraceKey}
+              onSelectTrace={(trace) => {
+                setActiveTrace(trace);
+                if (trace?.kind === 'node') {
+                  setSelectedNodeId(trace.id);
+                } else if (trace?.kind === 'lead') {
+                  const found = (displayFunnel.leads ?? []).find((l) => l.id === trace.id);
+                  if (found) setSelectedNodeId(found.currentNodeId);
+                }
+              }}
+            />
+
+            {/* Interactive Minimap */}
+            {(displayFunnel.nodes ?? []).length > 0 && (
+              <CanvasMinimap
+                minimapRef={minimapRef}
+                canvasRef={stageRef}
+                isDraggingMinimapRef={isDraggingMinimapRef}
+                minimapBounds={bounds}
+                zoom={scale}
+                pan={pan}
+                setPan={setPan}
+                showAllLayers={false}
+                unifiedFrames={[]}
+                unifiedNodes={[]}
+                hasActiveParentSubflow={false}
+                localZones={displayFunnel.zones ?? []}
+                displayedNodes={displayFunnel.nodes ?? []}
+                selectedNodeIds={selectedNodeIds}
+                dimmedNodeIds={leadPathResult ? new Set((displayFunnel.nodes ?? []).filter((n) => !leadPathResult.nodeIds.has(n.id)).map((n) => n.id)) : dimmedByConfidenceNodeIds.size > 0 ? dimmedByConfidenceNodeIds : EMPTY_SET}
+                activeSmartNodeIdSet={null}
+                getNodeSize={getNodeDefaultDimensions}
+              />
+            )}
+
+            {/* Floating Lead / Stage Path Spotlight Banner */}
+            {activeTraceLead && leadPathResult && (
+              <LeadPathBanner
+                lead={activeTraceLead}
+                path={leadPathResult}
+                onClose={() => setActiveTrace(null)}
+              />
+            )}
+          </div>
+        )}
+
+        {/* Right Drawer: Selected Node Details OR Full 8-Block Executive Blueprint */}
+        {(selectedNode || (viewMode === 'canvas' && canShowBlueprint && showBlueprintDrawer && blueprintReport)) && (
+          <aside className="w-full sm:w-[390px] xl:w-[420px] max-w-full shrink-0 bg-white border-l border-slate-200 flex flex-col overflow-hidden absolute sm:relative inset-y-0 right-0 z-30">
+            {selectedNode ? (
+              <>
+                <div className="px-5 py-3.5 border-b border-slate-200 flex items-start justify-between gap-3 bg-slate-50/70">
+                  <div className="min-w-0 flex items-start gap-2">
+                    {canShowBlueprint && viewMode === 'canvas' && (
+                      <button
+                        type="button"
+                        onClick={() => setSelectedNodeId(null)}
+                        title="Voltar ao Blueprint Executivo"
+                        className="p-1 -ml-1.5 mt-0.5 text-slate-500 hover:text-slate-900 hover:bg-slate-200/60 rounded cursor-pointer shrink-0"
+                      >
+                        <ArrowLeft className="w-3.5 h-3.5" />
+                      </button>
                     )}
-                    <NodeCardBody
-                      node={node}
-                      isEditingTitle={false}
-                      editingTitleValue={node.label}
-                      onStartEditTitle={noop}
-                      onChangeTitleValue={noop}
-                      onCommitTitle={noop}
-                      onCancelTitle={noop}
-                      linkedProductName={linkedProduct?.name}
-                      dossierCount={dossierCount}
-                    />
+                    <div className="min-w-0">
+                      <div className="text-[11px] text-slate-500">
+                        {CATEGORY_LABELS[selectedNode.category] ?? selectedNode.category}
+                        {selectedSpecDef ? ` · ${selectedSpecDef.badgeTag}` : ''}
+                      </div>
+                      <h2 className="text-sm font-semibold text-slate-900 mt-0.5 break-words">
+                        {selectedNode.label}
+                      </h2>
+                      {selectedNode.subtitle && (
+                        <p className="text-xs text-slate-500 mt-0.5 leading-relaxed">{selectedNode.subtitle}</p>
+                      )}
+                    </div>
                   </div>
+                  <button
+                    type="button"
+                    onClick={() => setSelectedNodeId(null)}
+                    className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
+                    aria-label="Fechar detalhes"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+
+                <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
+                  {selectedNode.confidence && (
+                    <div className="pb-3 border-b border-slate-100">
+                      <div className="text-[11px] font-medium text-slate-500">Grau de confiança</div>
+                      <div
+                        className={`text-xs font-semibold mt-0.5 ${
+                          selectedNode.confidence === 'fact'
+                            ? 'text-emerald-700'
+                            : selectedNode.confidence === 'estimate'
+                              ? 'text-blue-700'
+                              : selectedNode.confidence === 'hypothesis'
+                                ? 'text-amber-700'
+                                : 'text-slate-600'
+                        }`}
+                      >
+                        {NODE_CONFIDENCE_LABELS[selectedNode.confidence]}
+                      </div>
+                      {selectedNode.confidenceNote && (
+                        <p className="text-xs text-slate-600 mt-1 leading-relaxed">
+                          {selectedNode.confidenceNote}
+                        </p>
+                      )}
+                    </div>
+                  )}
+
                   {(() => {
-                    const nReviews = snapshot.reviews.filter(
-                      (r) => r.funnelId === activeFunnel.id && r.nodeId === node.id,
-                    );
-                    if (nReviews.length === 0) return null;
-                    const isApproved = nReviews.some((r) => r.kind === 'approved');
+                    const nodeFiles = activeAssets.filter((a) => a.nodeId === selectedNode.id);
+                    if (nodeFiles.length === 0) return null;
+                    const proofs = nodeFiles.filter((a) => a.kind === 'image' && a.inlineSafe);
                     return (
-                      <div className="px-3 py-1.5 border-t border-slate-100 text-[10.5px] text-slate-600 flex items-center justify-between gap-2">
-                        <span className="flex items-center gap-1 tabular-nums">
-                          <MessageSquare className="w-3 h-3 text-slate-400" />
-                          {nReviews.length} feedback{nReviews.length === 1 ? '' : 's'}
-                        </span>
-                        {isApproved && (
-                          <span className="flex items-center gap-1 text-emerald-700 font-medium">
-                            <CheckCircle2 className="w-3 h-3" />
-                            Aprovada
-                          </span>
+                      <div className="pb-3 border-b border-slate-100 space-y-2.5">
+                        <div className="text-[11px] font-medium text-slate-500">
+                          Mídia &amp; Arquivos ({nodeFiles.length})
+                        </div>
+                        {proofs.length > 0 && (
+                          <div className="grid grid-cols-1 gap-2">
+                            {proofs.slice(0, 4).map((img) => (
+                              <figure key={img.id} className="space-y-1">
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewAsset(toAssetRecord(img))}
+                                  className="block w-full text-left cursor-pointer group"
+                                >
+                                  <img
+                                    src={getPublicShareAssetUrl(token, activeFunnel.id, img.id, unlockToken)}
+                                    alt={img.label || selectedNode.label}
+                                    referrerPolicy="no-referrer"
+                                    className="w-full rounded-lg border border-slate-200 bg-slate-50 object-cover max-h-48 group-hover:border-slate-400 transition-colors"
+                                    loading="lazy"
+                                  />
+                                </button>
+                                {img.label && (
+                                  <figcaption className="text-[11px] text-slate-500 truncate">
+                                    {img.label}
+                                  </figcaption>
+                                )}
+                              </figure>
+                            ))}
+                          </div>
                         )}
+                        <div className="space-y-1.5">
+                          {nodeFiles.map((file) => (
+                            <div
+                              key={file.id}
+                              className="bg-slate-50 border border-slate-200 rounded-lg p-2 flex items-center justify-between gap-2 text-xs"
+                            >
+                              <div className="min-w-0 flex items-center gap-2">
+                                <FileText className="w-3.5 h-3.5 text-slate-400 shrink-0" />
+                                <div className="min-w-0">
+                                  <div className="font-medium text-slate-900 truncate">
+                                    {file.originalName}
+                                  </div>
+                                  <div className="text-[10px] font-mono tabular-nums text-slate-400">
+                                    {formatBytes(file.sizeBytes)}
+                                  </div>
+                                </div>
+                              </div>
+                              <div className="flex items-center gap-2 shrink-0">
+                                <button
+                                  type="button"
+                                  onClick={() => setPreviewAsset(toAssetRecord(file))}
+                                  className="text-[11px] font-medium text-slate-700 hover:text-slate-900 flex items-center gap-1 cursor-pointer"
+                                >
+                                  <Eye className="w-3 h-3" />
+                                  Abrir
+                                </button>
+                                <a
+                                  href={getPublicShareAssetUrl(token, activeFunnel.id, file.id, unlockToken, true)}
+                                  download={file.originalName}
+                                  className="text-[11px] font-medium text-slate-500 hover:text-slate-900 flex items-center gap-1"
+                                >
+                                  <Download className="w-3 h-3" />
+                                </a>
+                              </div>
+                            </div>
+                          ))}
+                        </div>
                       </div>
                     );
                   })()}
-                  {authorizedChild && (
+
+                  {selectedChildFunnel && (
                     <button
                       type="button"
-                      onClick={(e) => {
-                        e.stopPropagation();
-                        navigateToFunnel(authorizedChild.id, true);
-                      }}
-                      className="w-full px-3 py-2 border-t border-slate-100 bg-slate-50 hover:bg-blue-50 text-xs font-medium text-slate-700 hover:text-blue-700 rounded-b-xl flex items-center justify-between gap-2 cursor-pointer transition-colors"
+                      onClick={() => navigateToFunnel(selectedChildFunnel.id, true)}
+                      className="w-full px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-lg flex items-center justify-between gap-2 cursor-pointer transition-colors"
                     >
-                      <span className="flex items-center gap-1.5 truncate">
-                        <Layers className="w-3.5 h-3.5 shrink-0" />
-                        <span className="truncate">Abrir subfunil: {authorizedChild.name}</span>
+                      <span className="flex items-center gap-2 truncate">
+                        <GitBranch className="w-3.5 h-3.5 shrink-0" />
+                        <span className="truncate">Entrar no subfunil: {selectedChildFunnel.name}</span>
                       </span>
                       <ChevronRight className="w-3.5 h-3.5 shrink-0" />
                     </button>
                   )}
-                </div>
-              );
-            })}
 
-            {/* Edge labels */}
-            <svg
-              style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible', pointerEvents: 'none', zIndex: 10 }}
-              width={1}
-              height={1}
-            >
-              {(activeFunnel.edges ?? []).map((edge) => {
-                const src = nodeMap.get(edge.source);
-                const dst = nodeMap.get(edge.target);
-                if (!src || !dst) return null;
-                const labelText = edge.label?.trim();
-                const rateText =
-                  share.showMetrics && typeof edge.conversionRate === 'number'
-                    ? `${edge.conversionRate}%`
-                    : '';
-                const combined = [labelText, rateText].filter(Boolean).join(' · ');
-                if (!combined) return null;
-                const geo = computeSmartEdgeGeometry(
-                  src,
-                  dst,
-                  getNodeDefaultDimensions(src),
-                  getNodeDefaultDimensions(dst),
-                  edge.sourcePort,
-                  edge.targetPort,
-                );
-                const w = Math.max(44, Math.min(220, combined.length * 6.5 + 16));
-                return (
-                  <g key={`lbl-${edge.id}`} transform={`translate(${geo.midX}, ${geo.midY})`}>
-                    <rect
-                      x={-w / 2}
-                      y={-11}
-                      width={w}
-                      height={22}
-                      rx={6}
-                      fill="#0F172A"
-                      fillOpacity={0.9}
-                    />
-                    <text
-                      textAnchor="middle"
-                      dominantBaseline="central"
-                      fontSize={10.5}
-                      fontWeight={600}
-                      fill="#FFFFFF"
-                    >
-                      {combined.length > 30 ? `${combined.slice(0, 29)}…` : combined}
-                    </text>
-                  </g>
-                );
-              })}
-            </svg>
-          </div>
-
-          {/* Floating Zoom Controls */}
-          <div
-            data-share-card="true"
-            className="absolute bottom-4 left-4 flex items-center gap-1 bg-white border border-slate-200 rounded-lg p-1 shadow-sm"
-          >
-            <button
-              type="button"
-              onClick={() => setScale((s) => Math.max(0.2, Number((s * 0.85).toFixed(2))))}
-              className="w-7 h-7 flex items-center justify-center rounded text-slate-600 hover:bg-slate-100 cursor-pointer"
-              title="Diminuir zoom"
-            >
-              <Minus className="w-3.5 h-3.5" />
-            </button>
-            <span className="px-2 text-xs font-mono tabular-nums text-slate-600 min-w-[46px] text-center">
-              {Math.round(scale * 100)}%
-            </span>
-            <button
-              type="button"
-              onClick={() => setScale((s) => Math.min(1.6, Number((s * 1.18).toFixed(2))))}
-              className="w-7 h-7 flex items-center justify-center rounded text-slate-600 hover:bg-slate-100 cursor-pointer"
-              title="Aumentar zoom"
-            >
-              <Plus className="w-3.5 h-3.5" />
-            </button>
-            <div className="w-px h-4 bg-slate-200 mx-0.5" />
-            <button
-              type="button"
-              onClick={fitToViewport}
-              className="px-2 h-7 flex items-center gap-1 rounded text-xs font-medium text-slate-700 hover:bg-slate-100 cursor-pointer whitespace-nowrap"
-              title="Ajustar à tela"
-            >
-              <Maximize2 className="w-3 h-3" />
-              Ajustar
-            </button>
-          </div>
-        </div>
-        )}
-
-        {/* Read-Only Card Details Drawer */}
-        {selectedNode && (
-          <aside className="w-full sm:w-[340px] max-w-full shrink-0 bg-white border-l border-slate-200 flex flex-col overflow-hidden z-20">
-            <div className="px-5 py-4 border-b border-slate-200 flex items-start justify-between gap-3">
-              <div className="min-w-0">
-                <div className="text-[11px] text-slate-500">
-                  {CATEGORY_LABELS[selectedNode.category] ?? selectedNode.category}
-                  {selectedSpecDef ? ` · ${selectedSpecDef.badgeTag}` : ''}
-                </div>
-                <h2 className="text-sm font-semibold text-slate-900 mt-0.5 break-words">
-                  {selectedNode.label}
-                </h2>
-                {selectedNode.subtitle && (
-                  <p className="text-xs text-slate-500 mt-1 leading-relaxed">{selectedNode.subtitle}</p>
-                )}
-              </div>
-              <button
-                type="button"
-                onClick={() => setSelectedNodeId(null)}
-                className="p-1.5 rounded-lg text-slate-400 hover:text-slate-700 hover:bg-slate-100 cursor-pointer shrink-0"
-                aria-label="Fechar detalhes"
-              >
-                <X className="w-4 h-4" />
-              </button>
-            </div>
-
-            <div className="flex-1 overflow-y-auto px-5 py-4 space-y-5">
-              {selectedNode.confidence && (
-                <div className="pb-3 border-b border-slate-100">
-                  <div className="text-[11px] font-medium text-slate-500">Grau de confiança</div>
-                  <div
-                    className={`text-xs font-semibold mt-0.5 ${
-                      selectedNode.confidence === 'fact'
-                        ? 'text-emerald-700'
-                        : selectedNode.confidence === 'estimate'
-                          ? 'text-blue-700'
-                          : selectedNode.confidence === 'hypothesis'
-                            ? 'text-amber-700'
-                            : 'text-slate-600'
-                    }`}
-                  >
-                    {NODE_CONFIDENCE_LABELS[selectedNode.confidence]}
-                  </div>
-                  {selectedNode.confidenceNote && (
-                    <p className="text-xs text-slate-600 mt-1 leading-relaxed">
-                      {selectedNode.confidenceNote}
-                    </p>
+                  {selectedSafeUrl && (
+                    <div>
+                      <div className="text-[11px] font-medium text-slate-500 mb-1">Link da etapa</div>
+                      <a
+                        href={selectedSafeUrl}
+                        target="_blank"
+                        rel="noopener noreferrer"
+                        className="text-xs text-blue-600 hover:underline flex items-center gap-1.5 break-all"
+                      >
+                        <ExternalLink className="w-3.5 h-3.5 shrink-0" />
+                        <span>{selectedSafeUrl}</span>
+                      </a>
+                    </div>
                   )}
-                </div>
-              )}
 
-              {(() => {
-                const proofs = activeAssets.filter(
-                  (a) => a.nodeId === selectedNode.id && a.kind === 'image' && a.inlineSafe,
-                );
-                if (proofs.length === 0) return null;
-                return (
-                  <div className="pb-3 border-b border-slate-100 space-y-2">
-                    <div className="text-[11px] font-medium text-slate-500">Provas visuais</div>
-                    <div className="grid grid-cols-1 gap-2">
-                      {proofs.slice(0, 4).map((img) => (
-                        <figure key={img.id} className="space-y-1">
-                          <img
-                            src={getPublicShareAssetUrl(token, activeFunnel.id, img.id, unlockToken)}
-                            alt={img.label || selectedNode.label}
-                            className="w-full rounded-lg border border-slate-200 bg-slate-50 object-cover max-h-48"
-                            loading="lazy"
-                          />
-                          {img.label && (
-                            <figcaption className="text-[11px] text-slate-500 truncate">
-                              {img.label}
-                            </figcaption>
-                          )}
-                        </figure>
-                      ))}
-                    </div>
-                  </div>
-                );
-              })()}
-
-              {selectedChildFunnel && (
-                <button
-                  type="button"
-                  onClick={() => navigateToFunnel(selectedChildFunnel.id, true)}
-                  className="w-full px-3.5 py-2.5 bg-slate-900 hover:bg-slate-800 text-white text-xs font-medium rounded-lg flex items-center justify-between gap-2 cursor-pointer transition-colors"
-                >
-                  <span className="flex items-center gap-2 truncate">
-                    <GitBranch className="w-3.5 h-3.5 shrink-0" />
-                    <span className="truncate">Entrar no subfunil: {selectedChildFunnel.name}</span>
-                  </span>
-                  <ChevronRight className="w-3.5 h-3.5 shrink-0" />
-                </button>
-              )}
-
-              {selectedSafeUrl && (
-                <div>
-                  <div className="text-[11px] font-medium text-slate-500 mb-1">Link da etapa</div>
-                  <a
-                    href={selectedSafeUrl}
-                    target="_blank"
-                    rel="noopener noreferrer"
-                    className="text-xs text-blue-600 hover:underline flex items-center gap-1.5 break-all"
-                  >
-                    <ExternalLink className="w-3.5 h-3.5 shrink-0" />
-                    <span>{selectedSafeUrl}</span>
-                  </a>
-                </div>
-              )}
-
-              {selectedProduct && (
-                <div className="pt-3 border-t border-slate-100">
-                  <div className="text-[11px] font-medium text-slate-500 mb-1">Produto vinculado</div>
-                  <div className="text-xs font-medium text-slate-900">{selectedProduct.name}</div>
-                  <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
-                    {VALUE_LADDER_ROLE_LABELS[selectedProduct.role] ?? selectedProduct.role}
-                    {share.showFinancials && selectedProduct.avgTicket > 0
-                      ? ` · ${formatMoney(selectedProduct.avgTicket, activeFunnel.currency ?? 'BRL')}`
-                      : ''}
-                  </div>
-                </div>
-              )}
-
-              {share.showMetrics && (
-                <div className="pt-3 border-t border-slate-100">
-                  <div className="text-[11px] font-medium text-slate-500 mb-2.5">Métricas</div>
-                  <div className="grid grid-cols-2 gap-y-3 gap-x-4 text-xs tabular-nums">
-                    <div>
-                      <div className="text-slate-400">Volume</div>
-                      <div className="font-mono font-semibold text-slate-900 mt-0.5">
-                        {(selectedNode.metrics?.visitors ?? 0).toLocaleString('pt-BR')}
+                  {selectedProduct && (
+                    <div className="pt-3 border-t border-slate-100">
+                      <div className="text-[11px] font-medium text-slate-500 mb-1">Produto vinculado</div>
+                      <div className="text-xs font-medium text-slate-900">{selectedProduct.name}</div>
+                      <div className="text-[11px] text-slate-500 mt-0.5 tabular-nums">
+                        {VALUE_LADDER_ROLE_LABELS[selectedProduct.role] ?? selectedProduct.role}
+                        {share.showFinancials && selectedProduct.avgTicket > 0
+                          ? ` · ${formatMoney(selectedProduct.avgTicket, activeCurrency)}`
+                          : ''}
                       </div>
                     </div>
-                    <div>
-                      <div className="text-slate-400">Conversões</div>
-                      <div className="font-mono font-semibold text-slate-900 mt-0.5">
-                        {(selectedNode.metrics?.conversions ?? 0).toLocaleString('pt-BR')}
-                      </div>
-                    </div>
-                    <div>
-                      <div className="text-slate-400">Taxa</div>
-                      <div className="font-mono font-semibold text-slate-900 mt-0.5">
-                        {(selectedNode.metrics?.conversionRate ?? 0).toLocaleString('pt-BR')}%
-                      </div>
-                    </div>
-                    {share.showFinancials && (
-                      <>
+                  )}
+
+                  {share.showMetrics && (
+                    <div className="pt-3 border-t border-slate-100">
+                      <div className="text-[11px] font-medium text-slate-500 mb-2.5">Métricas</div>
+                      <div className="grid grid-cols-2 gap-y-3 gap-x-4 text-xs tabular-nums">
                         <div>
-                          <div className="text-slate-400">Custo</div>
+                          <div className="text-slate-400">Volume</div>
                           <div className="font-mono font-semibold text-slate-900 mt-0.5">
-                            {formatMoney(selectedNode.metrics?.cost ?? 0, 'BRL')}
+                            {(selectedNode.metrics?.visitors ?? 0).toLocaleString('pt-BR')}
                           </div>
                         </div>
                         <div>
-                          <div className="text-slate-400">Receita</div>
+                          <div className="text-slate-400">Conversões</div>
                           <div className="font-mono font-semibold text-slate-900 mt-0.5">
-                            {formatMoney(selectedNode.metrics?.revenue ?? 0, 'BRL')}
+                            {(selectedNode.metrics?.conversions ?? 0).toLocaleString('pt-BR')}
                           </div>
                         </div>
-                      </>
-                    )}
-                  </div>
-                </div>
-              )}
-
-              {selectedSpecEntries.length > 0 && (
-                <div className="pt-3 border-t border-slate-100">
-                  <div className="text-[11px] font-medium text-slate-500 mb-2">Configuração da etapa</div>
-                  <dl className="divide-y divide-slate-100 text-xs">
-                    {selectedSpecEntries.map((item) => (
-                      <div key={item.key} className="py-2 flex items-start justify-between gap-3">
-                        <dt className="text-slate-500 shrink-0">{item.label}</dt>
-                        <dd className="text-slate-900 font-medium text-right break-words tabular-nums">
-                          {item.value}
-                        </dd>
-                      </div>
-                    ))}
-                  </dl>
-                </div>
-              )}
-
-              {share.showDossier && (selectedNode.dossier?.scripts?.length ?? 0) > 0 && (
-                <div className="pt-3 border-t border-slate-100 space-y-2.5">
-                  <div className="text-[11px] font-medium text-slate-500">Scripts e mensagens</div>
-                  {selectedNode.dossier!.scripts.map((sc) => (
-                    <div key={sc.id} className="border-b border-slate-100 pb-2.5 last:border-b-0">
-                      <div className="text-xs font-medium text-slate-900">{sc.title}</div>
-                      <p className="text-xs text-slate-600 mt-1 whitespace-pre-wrap leading-relaxed">
-                        {sc.content}
-                      </p>
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {share.showDossier && (selectedNode.dossier?.creatives?.length ?? 0) > 0 && (
-                <div className="pt-3 border-t border-slate-100 space-y-2">
-                  <div className="text-[11px] font-medium text-slate-500">Criativos</div>
-                  {selectedNode.dossier!.creatives.map((cr) => (
-                    <div key={cr.id} className="border-b border-slate-100 pb-2 last:border-b-0">
-                      <div className="text-xs font-medium text-slate-900">{cr.name}</div>
-                      {cr.hook && (
-                        <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">{cr.hook}</p>
-                      )}
-                    </div>
-                  ))}
-                </div>
-              )}
-
-              {share.allowComments && (
-                <div className="pt-3 border-t border-slate-200 space-y-3">
-                  <div className="text-[11px] font-semibold text-slate-800">
-                    Revisão e comentários
-                  </div>
-                  <div className="space-y-2">
-                    <input
-                      type="text"
-                      value={reviewAuthor}
-                      onChange={(e) => setReviewAuthor(e.target.value)}
-                      placeholder="Seu nome"
-                      className="w-full h-8 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/30"
-                    />
-                    <textarea
-                      rows={2}
-                      value={reviewMessage}
-                      onChange={(e) => setReviewMessage(e.target.value)}
-                      placeholder="Escreva um comentário ou ajuste desejado..."
-                      className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-blue-500/30 resize-none"
-                    />
-                    {reviewError && <div className="text-[11px] text-rose-700">{reviewError}</div>}
-                    <div className="flex items-center gap-1.5">
-                      <button
-                        type="button"
-                        disabled={reviewBusy}
-                        onClick={() => void handleSubmitReview('approved')}
-                        className="flex-1 h-8 px-2 text-[11px] font-medium bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-lg cursor-pointer whitespace-nowrap"
-                      >
-                        Aprovar
-                      </button>
-                      <button
-                        type="button"
-                        disabled={reviewBusy}
-                        onClick={() => void handleSubmitReview('changes_requested')}
-                        className="flex-1 h-8 px-2 text-[11px] font-medium bg-amber-700 hover:bg-amber-800 disabled:opacity-50 text-white rounded-lg cursor-pointer whitespace-nowrap"
-                      >
-                        Pedir ajuste
-                      </button>
-                      <button
-                        type="button"
-                        disabled={reviewBusy}
-                        onClick={() => void handleSubmitReview('comment')}
-                        className="flex-1 h-8 px-2 text-[11px] font-medium bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 border border-slate-200 rounded-lg cursor-pointer whitespace-nowrap"
-                      >
-                        Comentar
-                      </button>
-                    </div>
-                  </div>
-
-                  {(() => {
-                    const list = snapshot.reviews.filter(
-                      (r) => r.funnelId === activeFunnel.id && r.nodeId === selectedNode.id,
-                    );
-                    if (list.length === 0) return null;
-                    return (
-                      <div className="space-y-2 pt-2 border-t border-slate-100">
-                        {list.map((rev) => (
-                          <div key={rev.id} className="text-xs border-b border-slate-100 pb-2 last:border-b-0">
-                            <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
-                              <span className="font-medium text-slate-800">{rev.authorName}</span>
-                              <span aria-hidden="true">·</span>
-                              <span>
-                                {rev.kind === 'approved'
-                                  ? 'Aprovou'
-                                  : rev.kind === 'changes_requested'
-                                    ? 'Ajuste'
-                                    : 'Comentário'}
-                              </span>
+                        <div>
+                          <div className="text-slate-400">Taxa</div>
+                          <div className="font-mono font-semibold text-slate-900 mt-0.5">
+                            {(selectedNode.metrics?.conversionRate ?? 0).toLocaleString('pt-BR')}%
+                          </div>
+                        </div>
+                        {share.showFinancials && (
+                          <>
+                            <div>
+                              <div className="text-slate-400">Custo</div>
+                              <div className="font-mono font-semibold text-slate-900 mt-0.5">
+                                {formatMoney(selectedNode.metrics?.cost ?? 0, activeCurrency)}
+                              </div>
                             </div>
-                            {rev.message && (
-                              <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">{rev.message}</p>
-                            )}
+                            <div>
+                              <div className="text-slate-400">Receita</div>
+                              <div className="font-mono font-semibold text-slate-900 mt-0.5">
+                                {formatMoney(selectedNode.metrics?.revenue ?? 0, activeCurrency)}
+                              </div>
+                            </div>
+                          </>
+                        )}
+                      </div>
+                    </div>
+                  )}
+
+                  {selectedSpecEntries.length > 0 && (
+                    <div className="pt-3 border-t border-slate-100">
+                      <div className="text-[11px] font-medium text-slate-500 mb-2">Configuração da etapa</div>
+                      <dl className="divide-y divide-slate-100 text-xs">
+                        {selectedSpecEntries.map((item) => (
+                          <div key={item.key} className="py-2 flex items-start justify-between gap-3">
+                            <dt className="text-slate-500 shrink-0">{item.label}</dt>
+                            <dd className="text-slate-900 font-medium text-right break-words tabular-nums">
+                              {item.value}
+                            </dd>
                           </div>
                         ))}
+                      </dl>
+                    </div>
+                  )}
+
+                  {share.showDossier && (selectedNode.dossier?.scripts?.length ?? 0) > 0 && (
+                    <div className="pt-3 border-t border-slate-100 space-y-2.5">
+                      <div className="text-[11px] font-medium text-slate-500">Scripts e mensagens</div>
+                      {selectedNode.dossier!.scripts.map((sc) => (
+                        <div key={sc.id} className="border-b border-slate-100 pb-2.5 last:border-b-0">
+                          <div className="text-xs font-medium text-slate-900">{sc.title}</div>
+                          <p className="text-xs text-slate-600 mt-1 whitespace-pre-wrap leading-relaxed">
+                            {sc.content}
+                          </p>
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {share.showDossier && (selectedNode.dossier?.creatives?.length ?? 0) > 0 && (
+                    <div className="pt-3 border-t border-slate-100 space-y-2">
+                      <div className="text-[11px] font-medium text-slate-500">Criativos</div>
+                      {selectedNode.dossier!.creatives.map((cr) => (
+                        <div key={cr.id} className="border-b border-slate-100 pb-2 last:border-b-0">
+                          <div className="text-xs font-medium text-slate-900">{cr.name}</div>
+                          {cr.hook && (
+                            <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">{cr.hook}</p>
+                          )}
+                        </div>
+                      ))}
+                    </div>
+                  )}
+
+                  {share.allowComments && (
+                    <div className="pt-3 border-t border-slate-200 space-y-3">
+                      <div className="text-[11px] font-semibold text-slate-800">
+                        Revisão e comentários
                       </div>
-                    );
-                  })()}
+                      <div className="space-y-2">
+                        <input
+                          type="text"
+                          value={reviewAuthor}
+                          onChange={(e) => setReviewAuthor(e.target.value)}
+                          placeholder="Seu nome"
+                          className="w-full h-8 px-2.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15"
+                        />
+                        <textarea
+                          rows={2}
+                          value={reviewMessage}
+                          onChange={(e) => setReviewMessage(e.target.value)}
+                          placeholder="Escreva um comentário ou ajuste desejado..."
+                          className="w-full px-2.5 py-1.5 text-xs bg-slate-50 border border-slate-200 rounded-lg focus:outline-none focus:ring-2 focus:ring-slate-900/15 resize-none"
+                        />
+                        {reviewError && <div className="text-[11px] text-rose-700">{reviewError}</div>}
+                        <div className="flex items-center gap-1.5">
+                          <button
+                            type="button"
+                            disabled={reviewBusy}
+                            onClick={() => void handleSubmitReview('approved')}
+                            className="flex-1 h-8 px-2 text-[11px] font-medium bg-emerald-700 hover:bg-emerald-800 disabled:opacity-50 text-white rounded-lg cursor-pointer whitespace-nowrap"
+                          >
+                            Aprovar
+                          </button>
+                          <button
+                            type="button"
+                            disabled={reviewBusy}
+                            onClick={() => void handleSubmitReview('changes_requested')}
+                            className="flex-1 h-8 px-2 text-[11px] font-medium bg-amber-700 hover:bg-amber-800 disabled:opacity-50 text-white rounded-lg cursor-pointer whitespace-nowrap"
+                          >
+                            Pedir ajuste
+                          </button>
+                          <button
+                            type="button"
+                            disabled={reviewBusy}
+                            onClick={() => void handleSubmitReview('comment')}
+                            className="flex-1 h-8 px-2 text-[11px] font-medium bg-white hover:bg-slate-50 disabled:opacity-50 text-slate-700 border border-slate-200 rounded-lg cursor-pointer whitespace-nowrap"
+                          >
+                            Comentar
+                          </button>
+                        </div>
+                      </div>
+
+                      {(() => {
+                        const list = snapshot.reviews.filter(
+                          (r) => r.funnelId === activeFunnel.id && r.nodeId === selectedNode.id,
+                        );
+                        if (list.length === 0) return null;
+                        return (
+                          <div className="space-y-2 pt-2 border-t border-slate-100">
+                            {list.map((rev) => (
+                              <div key={rev.id} className="text-xs border-b border-slate-100 pb-2 last:border-b-0">
+                                <div className="flex items-center gap-1.5 text-[11px] text-slate-500">
+                                  <span className="font-medium text-slate-800">{rev.authorName}</span>
+                                  <span aria-hidden="true">·</span>
+                                  <span>
+                                    {rev.kind === 'approved'
+                                      ? 'Aprovou'
+                                      : rev.kind === 'changes_requested'
+                                        ? 'Ajuste'
+                                        : 'Comentário'}
+                                  </span>
+                                </div>
+                                {rev.message && (
+                                  <p className="text-xs text-slate-600 mt-0.5 leading-relaxed">{rev.message}</p>
+                                )}
+                              </div>
+                            ))}
+                          </div>
+                        );
+                      })()}
+                    </div>
+                  )}
                 </div>
-              )}
-            </div>
+              </>
+            ) : blueprintReport ? (
+              <>
+                <div className="h-12 shrink-0 px-4 border-b border-slate-200 flex items-center justify-between gap-2 bg-slate-50/70">
+                  <div className="text-xs font-semibold text-slate-900 truncate flex items-center gap-2">
+                    <TrendingUp className="w-3.5 h-3.5 text-slate-700 shrink-0" />
+                    <span>Blueprint Executivo · 8 Blocos</span>
+                  </div>
+                  <button
+                    type="button"
+                    onClick={() => setShowBlueprintDrawer(false)}
+                    title="Ocultar coluna lateral"
+                    className="p-1 text-slate-400 hover:text-slate-700 rounded cursor-pointer"
+                  >
+                    <X className="w-4 h-4" />
+                  </button>
+                </div>
+                <div className="flex-1 overflow-y-auto p-4">
+                  <PublicShareBlueprintPanel
+                    report={blueprintReport}
+                    showMetrics={share.showMetrics}
+                    showFinancials={share.showFinancials}
+                  />
+                </div>
+              </>
+            ) : null}
           </aside>
         )}
       </div>
+
+      {previewAsset && (
+        <AssetPreviewModal
+          asset={previewAsset}
+          publicShare={publicSharePreviewCtx}
+          onClose={() => setPreviewAsset(null)}
+        />
+      )}
     </div>
   );
 }

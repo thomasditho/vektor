@@ -59,9 +59,12 @@ export function ShareLinkManagerModal({
   const [showMetrics, setShowMetrics] = useState(true);
   const [showFinancials, setShowFinancials] = useState(false);
   const [showDossier, setShowDossier] = useState(true);
+  const [showBlueprint, setShowBlueprint] = useState(true);
+  const [showLeadTraces, setShowLeadTraces] = useState(true);
+  const [showFiles, setShowFiles] = useState(true);
   const [allowExport, setAllowExport] = useState(true);
   const [allowComments, setAllowComments] = useState(true);
-  const [openInExecutiveSummary, setOpenInExecutiveSummary] = useState(true);
+  const [openInExecutiveSummary, setOpenInExecutiveSummary] = useState(false);
   const [password, setPassword] = useState('');
   const [expiryValue, setExpiryValue] = useState('30');
   const [brandName, setBrandName] = useState('');
@@ -129,6 +132,9 @@ export function ShareLinkManagerModal({
         showMetrics,
         showFinancials,
         showDossier,
+        showBlueprint,
+        showLeadTraces,
+        showFiles,
         allowExport,
         allowComments,
         openInExecutiveSummary,
@@ -454,6 +460,30 @@ export function ShareLinkManagerModal({
                     />
                   </label>
                   <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <span className="text-slate-700">Mostrar Blueprint Executivo (8 blocos)</span>
+                    <input
+                      type="checkbox"
+                      checked={showBlueprint}
+                      onChange={(e) => setShowBlueprint(e.target.checked)}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <span className="text-slate-700">Rastro do Lead real (anônimo)</span>
+                    <input
+                      type="checkbox"
+                      checked={showLeadTraces}
+                      onChange={(e) => setShowLeadTraces(e.target.checked)}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
+                    <span className="text-slate-700">Liberar arquivos, PDFs e prévias</span>
+                    <input
+                      type="checkbox"
+                      checked={showFiles}
+                      onChange={(e) => setShowFiles(e.target.checked)}
+                    />
+                  </label>
+                  <label className="flex items-center justify-between gap-3 cursor-pointer">
                     <span className="text-slate-700">Permitir baixar PDF / HTML</span>
                     <input
                       type="checkbox"
@@ -553,7 +583,7 @@ export function ShareLinkManagerModal({
 
               <p className="text-[11px] text-slate-500 flex items-start gap-1.5 leading-relaxed">
                 <Shield className="w-3.5 h-3.5 text-slate-400 shrink-0 mt-0.5" />
-                <span>Leads, dados pessoais, credenciais, webhooks e outros funis nunca são incluídos.</span>
+                <span>Nomes, e-mails, telefones, credenciais, webhooks e outros funis nunca são incluídos.</span>
               </p>
             </div>
           </div>

@@ -23,6 +23,9 @@ export interface ShareLinkMeta {
   showMetrics: boolean;
   showFinancials: boolean;
   showDossier: boolean;
+  showBlueprint?: boolean;
+  showLeadTraces?: boolean;
+  showFiles?: boolean;
   allowExport: boolean;
   allowComments: boolean;
   hasPassword: boolean;
@@ -48,6 +51,9 @@ export interface ShareLinkCreateInput {
   showMetrics?: boolean;
   showFinancials?: boolean;
   showDossier?: boolean;
+  showBlueprint?: boolean;
+  showLeadTraces?: boolean;
+  showFiles?: boolean;
   allowExport?: boolean;
   allowComments?: boolean;
   password?: string;
@@ -65,6 +71,9 @@ export interface ShareLinkUpdateInput {
   showMetrics?: boolean;
   showFinancials?: boolean;
   showDossier?: boolean;
+  showBlueprint?: boolean;
+  showLeadTraces?: boolean;
+  showFiles?: boolean;
   allowExport?: boolean;
   allowComments?: boolean;
   password?: string | null;
@@ -90,6 +99,8 @@ export interface PublicShareAssetMeta {
   ext: string;
   label: string;
   originalName: string;
+  relativePath?: string;
+  mimeType?: string;
   isCover?: boolean;
   inlineSafe: boolean;
   sizeBytes: number;
@@ -101,6 +112,9 @@ export interface PublicShareSnapshot {
     showMetrics: boolean;
     showFinancials: boolean;
     showDossier: boolean;
+    showBlueprint?: boolean;
+    showLeadTraces?: boolean;
+    showFiles?: boolean;
     allowExport: boolean;
     allowComments: boolean;
     includeSubfunnels: boolean;

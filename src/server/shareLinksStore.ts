@@ -24,6 +24,9 @@ interface StoredShareLinkRecord {
   showMetrics: boolean;
   showFinancials: boolean;
   showDossier: boolean;
+  showBlueprint?: boolean;
+  showLeadTraces?: boolean;
+  showFiles?: boolean;
   allowExport: boolean;
   allowComments: boolean;
   openInExecutiveSummary?: boolean;
@@ -127,6 +130,9 @@ function normalizeRecord(rec: Partial<StoredShareLinkRecord>): StoredShareLinkRe
     showMetrics: rec.showMetrics ?? true,
     showFinancials: rec.showFinancials ?? false,
     showDossier: rec.showDossier ?? true,
+    showBlueprint: rec.showBlueprint ?? true,
+    showLeadTraces: rec.showLeadTraces ?? false,
+    showFiles: rec.showFiles ?? rec.showDossier ?? true,
     allowExport: rec.allowExport ?? true,
     allowComments: rec.allowComments ?? true,
     passwordHash: rec.passwordHash,
@@ -270,6 +276,9 @@ export function createShareLink(
     showMetrics: input.showMetrics ?? true,
     showFinancials: input.showFinancials ?? false,
     showDossier: input.showDossier ?? true,
+    showBlueprint: input.showBlueprint ?? true,
+    showLeadTraces: input.showLeadTraces ?? false,
+    showFiles: input.showFiles ?? input.showDossier ?? true,
     allowExport: input.allowExport ?? true,
     allowComments: input.allowComments ?? true,
     ...(cleanPass ? { passwordHash: hashPassword(cleanPass) } : {}),
@@ -322,6 +331,9 @@ export function updateShareLink(id: string, patch: ShareLinkUpdateInput): ShareL
     ...(patch.showMetrics !== undefined ? { showMetrics: patch.showMetrics } : {}),
     ...(patch.showFinancials !== undefined ? { showFinancials: patch.showFinancials } : {}),
     ...(patch.showDossier !== undefined ? { showDossier: patch.showDossier } : {}),
+    ...(patch.showBlueprint !== undefined ? { showBlueprint: patch.showBlueprint } : {}),
+    ...(patch.showLeadTraces !== undefined ? { showLeadTraces: patch.showLeadTraces } : {}),
+    ...(patch.showFiles !== undefined ? { showFiles: patch.showFiles } : {}),
     ...(patch.allowExport !== undefined ? { allowExport: patch.allowExport } : {}),
     ...(patch.allowComments !== undefined ? { allowComments: patch.allowComments } : {}),
     ...(patch.active !== undefined ? { active: patch.active } : {}),
@@ -614,6 +626,8 @@ function sanitizeNodeForShare(
     y: node.y,
     ...(node.productId ? { productId: node.productId } : {}),
     ...(node.coverAssetId ? { coverAssetId: node.coverAssetId } : {}),
+    ...(node.confidence ? { confidence: node.confidence } : {}),
+    ...(node.confidenceNote ? { confidenceNote: node.confidenceNote } : {}),
     ...(node.childFunnelId && allowedIds.has(node.childFunnelId)
       ? {
           childFunnelId: node.childFunnelId,
@@ -692,8 +706,15 @@ export function buildPublicShareSnapshot(params: {
           }),
     }));
 
+    const BLOCKED_SHARE_EXTS = new Set(['.env', '.pem', '.key', '.p12', '.pfx', '.crt', '.cer', '.id_rsa', '.sqlite', '.db', '.bak']);
+    const allowAllFiles = link.showFiles ?? link.showDossier;
     const assets = listAssets(funnel.id)
-      .filter((a) => a.inlineSafe && (a.kind === 'image' || a.kind === 'video'))
+      .filter((a) => {
+        const ext = a.ext.toLowerCase();
+        if (BLOCKED_SHARE_EXTS.has(ext)) return false;
+        if (allowAllFiles) return true;
+        return a.inlineSafe && (a.kind === 'image' || a.kind === 'video');
+      })
       .map((a) => ({
         id: a.id,
         funnelId: a.funnelId,
@@ -702,11 +723,59 @@ export function buildPublicShareSnapshot(params: {
         ext: a.ext,
         label: a.label,
         originalName: a.originalName,
+        relativePath: a.relativePath,
+        mimeType: a.mimeType,
         isCover: a.isCover,
         inlineSafe: a.inlineSafe,
         sizeBytes: a.sizeBytes,
       }));
     assetsByFunnelId[funnel.id] = assets;
+
+    // Anonymized lead journey traces (strictly zero PII: no email, phone, real name, notes, or external IDs)
+    const anonymizedLeads = link.showLeadTraces
+      ? (funnel.leads ?? [])
+          .filter((l) => Boolean(l && l.currentNodeId))
+          .slice(0, 60)
+          .map((l, idx) => ({
+            id: `anon-${idx + 1}`,
+            funnelId: funnel.id,
+            currentNodeId: l.currentNodeId,
+            name: `Jornada #${idx + 1}`,
+            phone: '',
+            email: '',
+            stageStatus: l.stageStatus ?? 'em_conversa',
+            classification: l.classification ?? 'morno',
+            owner: '',
+            nextStep: '',
+            dealValue: link.showFinancials ? Number(l.dealValue ?? 0) : 0,
+            source: '',
+            anonymized: true,
+            createdAt: l.createdAt ?? funnel.createdAt,
+            updatedAt: l.updatedAt ?? funnel.updatedAt,
+          }))
+      : [];
+
+    // Safe A/B variations summary when both dossier and metrics are enabled (no raw leads/secrets)
+    const sanitizedVariations =
+      link.showDossier && link.showMetrics
+        ? (funnel.variations ?? []).map((v) => ({
+            id: v.id,
+            funnelId: funnel.id,
+            name: v.name,
+            hypothesis: v.hypothesis,
+            bottleneckDetected: v.bottleneckDetected,
+            isActive: Boolean(v.isActive),
+            source: v.source,
+            expectedLiftPct: Number(v.expectedLiftPct ?? 0),
+            projectedRevenueDelta: link.showFinancials ? Number(v.projectedRevenueDelta ?? 0) : 0,
+            projectedConversionRate: Number(v.projectedConversionRate ?? 0),
+            changesSummary: Array.isArray(v.changesSummary) ? v.changesSummary.slice(0, 8) : [],
+            ...(v.abStats ? { abStats: v.abStats } : {}),
+            nodes: [],
+            edges: [],
+            createdAt: v.createdAt,
+          }))
+        : [];
 
     return {
       id: funnel.id,
@@ -716,6 +785,11 @@ export function buildPublicShareSnapshot(params: {
       status: funnel.status,
       mode: 'live',
       currency: funnel.currency ?? 'BRL',
+      ...(funnel.publishedAt ? { publishedAt: funnel.publishedAt } : {}),
+      ...(funnel.hasUnpublishedChanges !== undefined
+        ? { hasUnpublishedChanges: funnel.hasUnpublishedChanges }
+        : {}),
+      ...(link.showDossier && funnel.executiveBrief ? { executiveBrief: funnel.executiveBrief } : {}),
       ...(funnel.parentFunnelId && allowedIds.has(funnel.parentFunnelId)
         ? { parentFunnelId: funnel.parentFunnelId }
         : {}),
@@ -726,8 +800,8 @@ export function buildPublicShareSnapshot(params: {
       zones: funnel.zones ?? [],
       nodes: sanitizedNodes,
       edges: sanitizedEdges,
-      leads: [],
-      variations: [],
+      leads: anonymizedLeads,
+      variations: sanitizedVariations,
       versions: [],
       documents: [],
       recentEvents: [],
@@ -761,6 +835,9 @@ export function buildPublicShareSnapshot(params: {
       showMetrics: link.showMetrics,
       showFinancials: link.showFinancials,
       showDossier: link.showDossier,
+      showBlueprint: link.showBlueprint ?? true,
+      showLeadTraces: link.showLeadTraces ?? false,
+      showFiles: link.showFiles ?? link.showDossier,
       allowExport: link.allowExport,
       allowComments: link.allowComments,
       openInExecutiveSummary: link.openInExecutiveSummary ?? true,

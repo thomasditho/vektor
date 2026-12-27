@@ -38,6 +38,9 @@ const createShareSchema = z.object({
   showMetrics: z.boolean().optional(),
   showFinancials: z.boolean().optional(),
   showDossier: z.boolean().optional(),
+  showBlueprint: z.boolean().optional(),
+  showLeadTraces: z.boolean().optional(),
+  showFiles: z.boolean().optional(),
   allowExport: z.boolean().optional(),
   allowComments: z.boolean().optional(),
   openInExecutiveSummary: z.boolean().optional(),
@@ -60,6 +63,9 @@ const updateShareSchema = z.object({
   showMetrics: z.boolean().optional(),
   showFinancials: z.boolean().optional(),
   showDossier: z.boolean().optional(),
+  showBlueprint: z.boolean().optional(),
+  showLeadTraces: z.boolean().optional(),
+  showFiles: z.boolean().optional(),
   allowExport: z.boolean().optional(),
   allowComments: z.boolean().optional(),
   openInExecutiveSummary: z.boolean().optional(),
@@ -129,6 +135,33 @@ function getUnlockHeader(req: Request): string | undefined {
 
 const SAFE_INLINE_IMAGE_EXTS = new Set(['.png', '.jpg', '.jpeg', '.webp', '.gif', '.avif']);
 const SAFE_INLINE_VIDEO_EXTS = new Set(['.mp4', '.webm', '.mov']);
+const SAFE_INLINE_AUDIO_EXTS = new Set(['.mp3', '.wav', '.ogg', '.m4a', '.aac']);
+const SAFE_INLINE_PDF_EXTS = new Set(['.pdf']);
+const BLOCKED_SHARE_FILE_EXTS = new Set([
+  '.env',
+  '.pem',
+  '.key',
+  '.p12',
+  '.pfx',
+  '.crt',
+  '.cer',
+  '.id_rsa',
+  '.sqlite',
+  '.db',
+  '.bak',
+]);
+const SAFE_TEXT_PREVIEW_EXTS = new Set([
+  '.html',
+  '.htm',
+  '.txt',
+  '.md',
+  '.json',
+  '.csv',
+  '.css',
+  '.js',
+  '.xml',
+  '.svg',
+]);
 
 export function registerShareRoutes(app: Express, requireScope: RequireScopeFn): void {
   // ==========================================================================
@@ -632,15 +665,31 @@ export function registerShareRoutes(app: Express, requireScope: RequireScopeFn):
         }
 
         const ext = found.record.ext.toLowerCase();
+        if (BLOCKED_SHARE_FILE_EXTS.has(ext)) {
+          res.status(403).json({ error: 'Tipo de arquivo não disponível neste link público.' });
+          return;
+        }
+        const allowAllFiles = resolved.link.showFiles ?? resolved.link.showDossier;
         const isSafeImage = found.record.inlineSafe && SAFE_INLINE_IMAGE_EXTS.has(ext);
         const isSafeVideo = found.record.inlineSafe && SAFE_INLINE_VIDEO_EXTS.has(ext);
-        if (!isSafeImage && !isSafeVideo) {
+        const isSafeAudio = found.record.inlineSafe && SAFE_INLINE_AUDIO_EXTS.has(ext);
+        const isSafePdf = found.record.inlineSafe && SAFE_INLINE_PDF_EXTS.has(ext);
+        const isSafeInline = isSafeImage || isSafeVideo || (allowAllFiles && (isSafeAudio || isSafePdf));
+        const forceDownload = req.query.download === '1';
+
+        if (!isSafeInline && !allowAllFiles) {
           res.status(403).json({ error: 'Tipo de arquivo não disponível neste link público.' });
           return;
         }
 
-        res.setHeader('Content-Type', found.record.mimeType || 'application/octet-stream');
-        res.setHeader('Content-Disposition', 'inline');
+        const safeFileName = found.record.originalName.replace(/["\r\n]/g, '_');
+        if (forceDownload || !isSafeInline) {
+          res.setHeader('Content-Type', found.record.mimeType || 'application/octet-stream');
+          res.setHeader('Content-Disposition', `attachment; filename="${safeFileName}"`);
+        } else {
+          res.setHeader('Content-Type', found.record.mimeType || 'application/octet-stream');
+          res.setHeader('Content-Disposition', 'inline');
+        }
         const stream = fs.createReadStream(found.filePath);
         stream.on('error', () => {
           if (!res.headersSent) res.status(404).end();
@@ -648,6 +697,75 @@ export function registerShareRoutes(app: Express, requireScope: RequireScopeFn):
         stream.pipe(res);
       } catch {
         res.status(500).json({ error: 'Erro ao servir mídia compartilhada.' });
+      }
+    },
+  );
+
+  app.get(
+    '/api/public/share/:token/assets/:funnelId/:assetId/text',
+    publicRateLimit(120),
+    async (req, res) => {
+      setPublicIsolationHeaders(res);
+      try {
+        const token = String(req.params.token ?? '').trim();
+        const funnelId = String(req.params.funnelId ?? '').trim();
+        const assetId = String(req.params.assetId ?? '').trim();
+
+        const resolved = resolveShareLinkByToken(token, { recordView: false });
+        if (resolved.status !== 'ok') {
+          res.status(resolved.status === 'not_found' ? 404 : 410).json({ error: 'Link inválido ou expirado.' });
+          return;
+        }
+        if (resolved.passwordHash) {
+          const unlockParam =
+            getUnlockHeader(req) ??
+            (typeof req.query.u === 'string' ? req.query.u.trim() : undefined);
+          if (!verifyShareUnlockToken(unlockParam, resolved.link.id)) {
+            res.status(401).json({ error: 'Acesso protegido por senha.' });
+            return;
+          }
+        }
+        const allowAllFiles = resolved.link.showFiles ?? resolved.link.showDossier;
+        if (!allowAllFiles) {
+          res.status(403).json({ error: 'Prévia de arquivos não habilitada neste link.' });
+          return;
+        }
+
+        const allFunnels = await listFunnels();
+        const authorized = resolveAuthorizedFunnels(resolved.link, allFunnels);
+        if (!authorized.some((f) => f.id === funnelId)) {
+          res.status(403).json({ error: 'Recurso fora do escopo deste link.' });
+          return;
+        }
+
+        const found = getFunnelAssetWithPath(funnelId, assetId);
+        if (!found) {
+          res.status(404).json({ error: 'Arquivo não encontrado.' });
+          return;
+        }
+
+        const ext = found.record.ext.toLowerCase();
+        if (BLOCKED_SHARE_FILE_EXTS.has(ext) || !SAFE_TEXT_PREVIEW_EXTS.has(ext)) {
+          res.status(403).json({ error: 'Prévia de texto não suportada para este arquivo.' });
+          return;
+        }
+
+        const MAX_BYTES = 250 * 1024;
+        const stat = fs.statSync(found.filePath);
+        const bytesToRead = Math.min(stat.size, MAX_BYTES);
+        const buffer = Buffer.alloc(bytesToRead);
+        const fd = fs.openSync(found.filePath, 'r');
+        try {
+          fs.readSync(fd, buffer, 0, bytesToRead, 0);
+        } finally {
+          fs.closeSync(fd);
+        }
+        res.json({
+          content: buffer.toString('utf8'),
+          truncated: stat.size > MAX_BYTES,
+        });
+      } catch {
+        res.status(500).json({ error: 'Erro ao ler prévia do arquivo.' });
       }
     },
   );

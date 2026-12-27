@@ -268,4 +268,108 @@ describe('Isolated token-based share links', () => {
     expect(meta?.reviewCount).toBe(1);
     expect(meta?.unresolvedReviewCount).toBe(0);
   });
+
+  it('preserves confidence labels, anonymizes lead traces with zero PII, and blocks secret file extensions', () => {
+    const baseNode = makeFunnel({ id: 'tmp2', name: 'tmp2' }).nodes[0];
+    const funnel = makeFunnel({
+      id: 'fun-full-parity',
+      name: 'Funil Completo',
+      nodes: [
+        {
+          ...baseNode,
+          id: 'n1',
+          confidence: 'fact',
+          confidenceNote: 'Validado em analytics',
+        },
+      ],
+      leads: [
+        {
+          id: 'lead-real-99',
+          funnelId: 'fun-full-parity',
+          currentNodeId: 'n1',
+          name: 'Maria Silva',
+          email: 'maria@secreto.com',
+          phone: '+5511999999999',
+          stageStatus: 'em_conversa',
+          classification: 'quente',
+          owner: 'Consultor',
+          nextStep: 'Fechar',
+          dealValue: 1500,
+          source: 'meta',
+          createdAt: new Date().toISOString(),
+          updatedAt: new Date().toISOString(),
+        } as never,
+      ],
+    });
+
+    const { link } = createShareLink({
+      title: 'Entrega completa',
+      funnelIds: ['fun-full-parity'],
+      includeSubfunnels: false,
+      showMetrics: true,
+      showFinancials: false,
+      showDossier: true,
+      showBlueprint: true,
+      showLeadTraces: true,
+      showFiles: true,
+    });
+    createdIds.push(link.id);
+
+    const snap = buildPublicShareSnapshot({
+      link,
+      allFunnels: [funnel],
+      brandNameById: new Map(),
+      products: [],
+      listAssets: () => [
+        {
+          id: 'a-pdf',
+          funnelId: 'fun-full-parity',
+          nodeId: 'n1',
+          kind: 'pdf',
+          ext: '.pdf',
+          label: 'Proposta',
+          originalName: 'proposta.pdf',
+          relativePath: 'docs/proposta.pdf',
+          mimeType: 'application/pdf',
+          folder: 'docs',
+          inlineSafe: true,
+          sizeBytes: 12000,
+          createdAt: '',
+        },
+        {
+          id: 'a-env',
+          funnelId: 'fun-full-parity',
+          nodeId: 'n1',
+          kind: 'text',
+          ext: '.env',
+          label: 'Segredo',
+          originalName: '.env',
+          relativePath: '.env',
+          mimeType: 'text/plain',
+          folder: '',
+          inlineSafe: true,
+          sizeBytes: 200,
+          createdAt: '',
+        },
+      ],
+    });
+
+    const out = snap.funnels[0];
+    expect(out.nodes[0].confidence).toBe('fact');
+    expect(out.nodes[0].confidenceNote).toBe('Validado em analytics');
+    expect(out.leads).toHaveLength(1);
+    expect(out.leads[0].name).toBe('Jornada #1');
+    expect(out.leads[0].email).toBe('');
+    expect(out.leads[0].phone).toBe('');
+    expect(out.leads[0].dealValue).toBe(0);
+    expect(JSON.stringify(snap)).not.toContain('maria@secreto.com');
+    expect(JSON.stringify(snap)).not.toContain('Maria Silva');
+    expect(JSON.stringify(snap)).not.toContain('999999999');
+
+    const assetIds = snap.assetsByFunnelId['fun-full-parity'].map((a) => a.id);
+    expect(assetIds).toEqual(['a-pdf']);
+    expect(snap.share.showBlueprint).toBe(true);
+    expect(snap.share.showLeadTraces).toBe(true);
+    expect(snap.share.showFiles).toBe(true);
+  });
 });

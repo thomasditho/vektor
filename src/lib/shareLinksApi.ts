@@ -166,9 +166,37 @@ export function getPublicShareAssetUrl(
   funnelId: string,
   assetId: string,
   unlockToken?: string | null,
+  download = false,
 ): string {
   const base = `/api/public/share/${encodeURIComponent(token)}/assets/${encodeURIComponent(funnelId)}/${encodeURIComponent(assetId)}/file`;
-  return unlockToken ? `${base}?u=${encodeURIComponent(unlockToken)}` : base;
+  const params = new URLSearchParams();
+  if (unlockToken) params.set('u', unlockToken);
+  if (download) params.set('download', '1');
+  const qs = params.toString();
+  return qs ? `${base}?${qs}` : base;
+}
+
+export async function fetchPublicShareAssetTextPreview(
+  token: string,
+  funnelId: string,
+  assetId: string,
+  unlockToken?: string | null,
+): Promise<{ content: string; truncated: boolean } | null> {
+  try {
+    const res = await fetch(
+      `/api/public/share/${encodeURIComponent(token)}/assets/${encodeURIComponent(funnelId)}/${encodeURIComponent(assetId)}/text`,
+      {
+        cache: 'no-store',
+        headers: unlockToken ? { 'X-Share-Unlock': unlockToken } : undefined,
+      },
+    );
+    if (!res.ok) return null;
+    const data = (await res.json()) as { content?: string; truncated?: boolean };
+    if (typeof data.content !== 'string') return null;
+    return { content: data.content, truncated: Boolean(data.truncated) };
+  } catch {
+    return null;
+  }
 }
 
 export function buildAbsoluteShareUrl(sharePath: string): string {
