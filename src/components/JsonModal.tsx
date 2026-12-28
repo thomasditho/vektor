@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState } from 'react';
+import { useEffect, useMemo, useRef, useState, type ChangeEvent } from 'react';
 import {
   AlertTriangle,
   Check,
@@ -9,7 +9,9 @@ import {
   Layers,
   Play,
   PlusCircle,
+  RefreshCw,
   Sparkles,
+  Upload,
   Wand2,
   X,
 } from 'lucide-react';
@@ -20,6 +22,7 @@ import {
   type AiArchitectClientResult,
 } from '../lib/api';
 import {
+  buildEditableFunnelJson,
   previewIncrementalJson,
   type IncrementalFeedMode,
   type LayeredJsonBundle,
@@ -90,6 +93,21 @@ const SAMPLE_FEED_JSON = {
   ],
 };
 
+const SAMPLE_PATCH_JSON = {
+  description: 'Descrição atualizada sem apagar o restante do funil.',
+  nodes: [
+    {
+      id: 'id-da-etapa-existente',
+      label: 'Novo título (mantém X/Y, dossiê e configs)',
+      metrics: { visitors: 12000, conversionRate: 24 },
+      confidence: 'fact',
+    },
+  ],
+  edges: [],
+  removeNodeIds: [],
+  removeEdgeIds: [],
+};
+
 export function JsonModal({
   isOpen,
   onClose,
@@ -118,6 +136,11 @@ export function JsonModal({
   const [feedText, setFeedText] = useState(() => JSON.stringify(SAMPLE_FEED_JSON, null, 2));
   const [feedMode, setFeedMode] = useState<IncrementalFeedMode>('attach_child');
   const [feedTargetKey, setFeedTargetKey] = useState<string>('');
+  const [feedPreservePositions, setFeedPreservePositions] = useState(true);
+  const [feedAutoLayout, setFeedAutoLayout] = useState(false);
+  const [feedPruneMissing, setFeedPruneMissing] = useState(false);
+  const [feedUpdateMeta, setFeedUpdateMeta] = useState(true);
+  const feedFileInputRef = useRef<HTMLInputElement | null>(null);
 
   const [rawOptimizeText, setRawOptimizeText] = useState('');
   const [docFunnelName, setDocFunnelName] = useState('');
@@ -321,6 +344,13 @@ export function JsonModal({
     [feedTargetOptions, feedTargetKey],
   );
 
+  const selectedFeedFunnel = useMemo(() => {
+    const id = selectedFeedTarget?.funnelId;
+    if (!id) return null;
+    if (currentFunnel?.id === id) return currentFunnel;
+    return allFunnels.find((f) => f.id === id) ?? null;
+  }, [selectedFeedTarget, currentFunnel, allFunnels]);
+
   const feedPreview = useMemo(() => {
     if (tab !== 'feed') return null;
     return previewIncrementalJson({
@@ -329,8 +359,24 @@ export function JsonModal({
       targetFunnelId: selectedFeedTarget?.funnelId,
       targetLabel: selectedFeedTarget?.label ?? 'Destino selecionado',
       rawText: feedText,
+      options: {
+        preservePositions: feedPreservePositions,
+        autoLayout: feedAutoLayout,
+        pruneMissing: feedMode === 'merge_current' ? feedPruneMissing : false,
+        updateMeta: feedUpdateMeta,
+      },
     });
-  }, [tab, allFunnels, feedMode, selectedFeedTarget, feedText]);
+  }, [
+    tab,
+    allFunnels,
+    feedMode,
+    selectedFeedTarget,
+    feedText,
+    feedPreservePositions,
+    feedAutoLayout,
+    feedPruneMissing,
+    feedUpdateMeta,
+  ]);
 
   const groupedTargets = useMemo(() => {
     const map = new Map<string, typeof feedTargetOptions>();
@@ -409,6 +455,42 @@ export function JsonModal({
     }
   };
 
+  const handleLoadCurrentLayerJson = () => {
+    if (!selectedFeedFunnel) {
+      setError('Selecione um funil ou subfunil para carregar o JSON atual.');
+      return;
+    }
+    setError(null);
+    setFeedText(JSON.stringify(buildEditableFunnelJson(selectedFeedFunnel), null, 2));
+    if (feedMode === 'attach_child') {
+      setFeedMode('merge_current');
+    }
+  };
+
+  const handleFormatFeedJson = () => {
+    try {
+      const parsed = JSON.parse(feedText);
+      setFeedText(JSON.stringify(parsed, null, 2));
+      setError(null);
+    } catch {
+      setError('Não foi possível formatar: JSON contém erro de sintaxe.');
+    }
+  };
+
+  const handleFeedFileChange = (e: ChangeEvent<HTMLInputElement>) => {
+    const file = e.target.files?.[0];
+    if (!file) return;
+    const reader = new FileReader();
+    reader.onload = () => {
+      if (typeof reader.result === 'string') {
+        setFeedText(reader.result);
+        setError(null);
+      }
+    };
+    reader.readAsText(file, 'utf-8');
+    e.target.value = '';
+  };
+
   const handleFeedApply = async () => {
     if (!feedPreview?.valid || !selectedFeedTarget) return;
     setError(null);
@@ -422,13 +504,29 @@ export function JsonModal({
         targetOwnerLabel: selectedFeedTarget.label,
         targetFunnelId: selectedFeedTarget.funnelId,
         payload: parsed,
+        options: {
+          preservePositions: feedPreservePositions,
+          autoLayout: feedAutoLayout,
+          pruneMissing: feedMode === 'merge_current' ? feedPruneMissing : false,
+          updateMeta: feedUpdateMeta,
+        },
       });
+      const diffParts: string[] = [];
+      if (res.diff) {
+        if (res.diff.nodesAdded > 0) diffParts.push(`+${res.diff.nodesAdded} nova(s)`);
+        if (res.diff.nodesUpdated > 0) diffParts.push(`~${res.diff.nodesUpdated} atualizada(s)`);
+        if (res.diff.nodesRemoved > 0) diffParts.push(`-${res.diff.nodesRemoved} removida(s)`);
+        if (res.diff.metaFieldsUpdated.length > 0) {
+          diffParts.push(`meta: ${res.diff.metaFieldsUpdated.join(', ')}`);
+        }
+      }
+      const diffSuffix = diffParts.length > 0 ? ` (${diffParts.join(' · ')})` : '';
       const msg =
         feedMode === 'attach_child'
           ? `Subfunil "${res.funnel.name}" acoplado em ${selectedFeedTarget.label}${res.nestedCreatedCount > 0 ? ` (+${res.nestedCreatedCount} sub-camada(s))` : ''}.`
           : feedMode === 'merge_current'
-            ? `Camada mesclada em ${selectedFeedTarget.label} (snapshot salvo).`
-            : `Camada substituída em ${selectedFeedTarget.label} (snapshot salvo).`;
+            ? `Camada atualizada em ${selectedFeedTarget.label}${diffSuffix} — snapshot salvo.`
+            : `Camada substituída em ${selectedFeedTarget.label}${diffSuffix} — snapshot salvo.`;
       if (onFractalChanged) {
         await onFractalChanged(res.funnel, msg);
       }
@@ -723,11 +821,14 @@ export function JsonModal({
               <div className="grid grid-cols-1 md:grid-cols-2 gap-3">
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Onde encaixar este JSON?
+                    Onde aplicar este JSON?
                   </label>
                   <select
                     value={selectedFeedTarget?.key ?? ''}
-                    onChange={(e) => setFeedTargetKey(e.target.value)}
+                    onChange={(e) => {
+                      setFeedTargetKey(e.target.value);
+                      setError(null);
+                    }}
                     className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
                   >
                     {groupedTargets.map(([group, opts]) => (
@@ -744,11 +845,23 @@ export function JsonModal({
 
                 <div>
                   <label className="block text-[11px] font-semibold text-slate-700 mb-1">
-                    Modo de alimentação
+                    Modo de atualização
                   </label>
                   <select
                     value={feedMode}
-                    onChange={(e) => setFeedMode(e.target.value as IncrementalFeedMode)}
+                    onChange={(e) => {
+                      const nextMode = e.target.value as IncrementalFeedMode;
+                      setFeedMode(nextMode);
+                      if (nextMode === 'replace_current') {
+                        setFeedPruneMissing(false);
+                        setFeedAutoLayout(true);
+                      } else if (nextMode === 'merge_current') {
+                        setFeedAutoLayout(false);
+                      } else {
+                        setFeedPruneMissing(false);
+                      }
+                      setError(null);
+                    }}
                     className="w-full px-3 py-2 text-xs bg-white border border-slate-200 rounded-lg text-slate-800"
                   >
                     <option value="attach_child">Anexar como Subfunil Filho (nova camada)</option>
@@ -756,7 +869,7 @@ export function JsonModal({
                       value="merge_current"
                       disabled={!selectedFeedTarget?.funnelId}
                     >
-                      Mesclar na Camada Atual (mantém o existente)
+                      Atualizar / Mesclar na Camada (patch sem perda de dados)
                     </option>
                     <option
                       value="replace_current"
@@ -768,38 +881,170 @@ export function JsonModal({
                 </div>
               </div>
 
-              <div className="flex items-center justify-between">
-                <span className="text-[11px] font-medium text-slate-600">
-                  Cole o JSON parcial ou completo (suporta sub-camadas aninhadas em expandedChildFunnel):
-                </span>
-                <button
-                  type="button"
-                  onClick={() => setFeedText(JSON.stringify(SAMPLE_FEED_JSON, null, 2))}
-                  className="text-[11px] font-medium text-emerald-700 hover:underline cursor-pointer"
-                >
-                  Carregar exemplo de subfunil
-                </button>
+              {/* Action Toolbar */}
+              <div className="flex flex-wrap items-center justify-between gap-2 pt-0.5">
+                <div className="flex flex-wrap items-center gap-1.5">
+                  <button
+                    type="button"
+                    disabled={!selectedFeedFunnel}
+                    onClick={handleLoadCurrentLayerJson}
+                    className="px-2.5 py-1.5 text-[11px] font-semibold text-slate-800 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 disabled:opacity-45 flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <RefreshCw className="w-3 h-3 text-emerald-600" />
+                    Carregar camada atual
+                  </button>
+                  <input
+                    ref={feedFileInputRef}
+                    type="file"
+                    accept=".json,application/json"
+                    onChange={handleFeedFileChange}
+                    className="hidden"
+                  />
+                  <button
+                    type="button"
+                    onClick={() => feedFileInputRef.current?.click()}
+                    className="px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Upload className="w-3 h-3" />
+                    Subir .json
+                  </button>
+                  <button
+                    type="button"
+                    onClick={handleFormatFeedJson}
+                    className="px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    Formatar
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => handleCopyText(feedText)}
+                    className="px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 flex items-center gap-1 cursor-pointer"
+                  >
+                    {copied ? <Check className="w-3 h-3 text-emerald-600" /> : <Copy className="w-3 h-3" />}
+                    {copied ? 'Copiado' : 'Copiar'}
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() =>
+                      handleDownloadText(
+                        feedText,
+                        `${(selectedFeedFunnel?.name ?? 'vektor-camada').toLowerCase().replace(/[^a-z0-9]+/gi, '-')}.json`,
+                      )
+                    }
+                    className="px-2.5 py-1.5 text-[11px] font-medium text-slate-700 bg-white border border-slate-200 rounded-lg hover:bg-slate-50 flex items-center gap-1 cursor-pointer"
+                  >
+                    <Download className="w-3 h-3" />
+                    Baixar
+                  </button>
+                </div>
+
+                <div className="flex items-center gap-2.5 text-[11px]">
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFeedText(JSON.stringify(SAMPLE_PATCH_JSON, null, 2));
+                      if (selectedFeedTarget?.funnelId) setFeedMode('merge_current');
+                      setError(null);
+                    }}
+                    className="font-medium text-slate-600 hover:text-slate-900 hover:underline cursor-pointer"
+                  >
+                    Exemplo patch
+                  </button>
+                  <button
+                    type="button"
+                    onClick={() => {
+                      setFeedText(JSON.stringify(SAMPLE_FEED_JSON, null, 2));
+                      setError(null);
+                    }}
+                    className="font-medium text-emerald-700 hover:underline cursor-pointer"
+                  >
+                    Exemplo subfunil
+                  </button>
+                </div>
+              </div>
+
+              {/* Compact Update Options */}
+              <div className="flex flex-wrap items-center gap-x-4 gap-y-2 px-3 py-2 bg-slate-50 border border-slate-200 rounded-lg text-[11px] text-slate-700">
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={feedPreservePositions}
+                    onChange={(e) => setFeedPreservePositions(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  Manter posições X/Y existentes
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={feedAutoLayout}
+                    onChange={(e) => setFeedAutoLayout(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  Auto-organizar layout
+                </label>
+                <label className="inline-flex items-center gap-1.5 cursor-pointer select-none">
+                  <input
+                    type="checkbox"
+                    checked={feedUpdateMeta}
+                    onChange={(e) => setFeedUpdateMeta(e.target.checked)}
+                    className="rounded border-slate-300 text-emerald-600 focus:ring-emerald-500"
+                  />
+                  Atualizar metadados da camada
+                </label>
+                {feedMode === 'merge_current' && (
+                  <label className="inline-flex items-center gap-1.5 cursor-pointer select-none text-amber-800 font-medium">
+                    <input
+                      type="checkbox"
+                      checked={feedPruneMissing}
+                      onChange={(e) => setFeedPruneMissing(e.target.checked)}
+                      className="rounded border-amber-400 text-amber-600 focus:ring-amber-500"
+                    />
+                    Remover ausentes no JSON
+                  </label>
+                )}
               </div>
 
               <textarea
                 value={feedText}
                 onChange={(e) => setFeedText(e.target.value)}
                 spellCheck={false}
-                className="w-full h-52 font-mono text-xs bg-slate-50 border border-slate-200 rounded-lg p-3 text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 resize-y"
+                placeholder='{"nodes": [...], "edges": [...], "zones": [...], "removeNodeIds": [...]}'
+                className="w-full h-56 font-mono text-xs bg-slate-50 border border-slate-200 rounded-lg p-3 text-slate-800 focus:outline-none focus:ring-2 focus:ring-emerald-500/20 focus:border-emerald-500 resize-y"
               />
 
               {/* Live Safe Preview / Diff */}
               {feedPreview && (
                 <div
-                  className={`rounded-xl border p-3.5 text-xs space-y-1.5 ${
+                  className={`rounded-xl border p-3.5 text-xs space-y-2 ${
                     feedPreview.valid
                       ? 'bg-emerald-50/50 border-emerald-200 text-emerald-950'
                       : 'bg-rose-50 border-rose-200 text-rose-800'
                   }`}
                 >
-                  <div className="font-semibold flex items-center gap-1.5">
-                    <Code2 className="w-3.5 h-3.5" />
-                    <span>{feedPreview.valid ? 'Prévia Segura (pronto para alimentar)' : 'Ajuste necessário'}</span>
+                  <div className="flex flex-wrap items-center justify-between gap-2">
+                    <div className="font-semibold flex items-center gap-1.5">
+                      <Code2 className="w-3.5 h-3.5" />
+                      <span>
+                        {feedPreview.valid ? 'Prévia Segura (pronto para aplicar)' : 'Ajuste necessário'}
+                      </span>
+                    </div>
+                    {feedPreview.valid && (
+                      <div className="flex flex-wrap items-center gap-3 text-[11px] font-semibold tabular-nums">
+                        {feedPreview.nodesAdded > 0 && (
+                          <span className="text-emerald-700">+{feedPreview.nodesAdded} etapas</span>
+                        )}
+                        {feedPreview.nodesUpdated > 0 && (
+                          <span className="text-blue-700">~{feedPreview.nodesUpdated} atualiz.</span>
+                        )}
+                        {feedPreview.nodesRemoved > 0 && (
+                          <span className="text-rose-700">-{feedPreview.nodesRemoved} remov.</span>
+                        )}
+                        {feedPreview.incomingZonesCount > 0 && (
+                          <span className="text-slate-600">{feedPreview.incomingZonesCount} fase(s)</span>
+                        )}
+                      </div>
+                    )}
                   </div>
                   {feedPreview.error && <p>{feedPreview.error}</p>}
                   {feedPreview.summaryLines.map((line, i) => (
@@ -822,23 +1067,34 @@ export function JsonModal({
                 </div>
               )}
 
-              <div className="flex items-center justify-end gap-2 pt-1">
-                <button
-                  type="button"
-                  onClick={onClose}
-                  className="px-3.5 py-2 text-xs font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
-                >
-                  Cancelar
-                </button>
-                <button
-                  type="button"
-                  disabled={!feedPreview?.valid || submitting || !selectedFeedTarget}
-                  onClick={handleFeedApply}
-                  className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
-                >
-                  <PlusCircle className="w-3.5 h-3.5" />
-                  {submitting ? 'Alimentando...' : 'Aplicar nesta Camada'}
-                </button>
+              <div className="flex items-center justify-between gap-2 pt-1">
+                <p className="text-[11px] text-slate-500">
+                  Preserva dossiês, configs, métricas não enviadas e salva snapshot automático antes de alterar.
+                </p>
+                <div className="flex items-center gap-2 shrink-0">
+                  <button
+                    type="button"
+                    onClick={onClose}
+                    className="px-3.5 py-2 text-xs font-medium text-slate-600 border border-slate-200 rounded-lg hover:bg-slate-50 cursor-pointer"
+                  >
+                    Cancelar
+                  </button>
+                  <button
+                    type="button"
+                    disabled={!feedPreview?.valid || submitting || !selectedFeedTarget}
+                    onClick={handleFeedApply}
+                    className="px-4 py-2 text-xs font-semibold text-white bg-emerald-600 hover:bg-emerald-700 disabled:opacity-50 rounded-lg flex items-center gap-1.5 cursor-pointer"
+                  >
+                    <PlusCircle className="w-3.5 h-3.5" />
+                    {submitting
+                      ? 'Aplicando...'
+                      : feedMode === 'attach_child'
+                        ? 'Criar Subfunil Filho'
+                        : feedMode === 'merge_current'
+                          ? 'Aplicar Atualização'
+                          : 'Substituir Camada'}
+                  </button>
+                </div>
               </div>
             </>
           )}

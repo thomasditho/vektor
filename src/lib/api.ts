@@ -23,7 +23,13 @@ import type {
   ValueLadderRole,
   WebhookDeliveryLog,
 } from '../shared/types';
-import type { FunnelRollupSummary, IncrementalFeedMode, LayeredJsonBundle } from '../shared/fractalFunnel';
+import type {
+  FunnelRollupSummary,
+  IncrementalFeedDiff,
+  IncrementalFeedMode,
+  IncrementalFeedOptions,
+  LayeredJsonBundle,
+} from '../shared/fractalFunnel';
 import type { FunnelSummaryKPIs } from '../shared/funnelMath';
 import type { FunnelBlockTemplate } from '../shared/funnelBlocks';
 
@@ -1136,7 +1142,13 @@ export async function feedIncrementalJsonApi(payload: {
   targetOwnerLabel?: string;
   targetFunnelId?: string;
   payload: unknown;
-}): Promise<{ funnel: Funnel; parentFunnel: Funnel | null; nestedCreatedCount: number }> {
+  options?: IncrementalFeedOptions;
+}): Promise<{
+  funnel: Funnel;
+  parentFunnel: Funnel | null;
+  nestedCreatedCount: number;
+  diff: IncrementalFeedDiff;
+}> {
   const res = await fetch('/api/v1/fractal/feed-json', {
     method: 'POST',
     headers: getWorkspaceHeaders(),

@@ -289,6 +289,14 @@ export function registerFractalRoutes(
           targetOwnerLabel: z.string().max(160).optional(),
           targetFunnelId: z.string().optional(),
           payload: z.unknown(),
+          options: z
+            .object({
+              preservePositions: z.boolean().optional(),
+              autoLayout: z.boolean().optional(),
+              pruneMissing: z.boolean().optional(),
+              updateMeta: z.boolean().optional(),
+            })
+            .optional(),
         })
         .parse(req.body);
       const result = await feedIncrementalJson(parsed);

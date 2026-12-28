@@ -58,6 +58,28 @@ export interface LayeredJsonBundle {
 
 export type IncrementalFeedMode = 'attach_child' | 'merge_current' | 'replace_current';
 
+export interface IncrementalFeedOptions {
+  /** Keep existing nodes' x/y coordinates (default: true). */
+  preservePositions?: boolean;
+  /** Run autoLayoutFunnel after applying changes (default: false on merge, true on replace). */
+  autoLayout?: boolean;
+  /** On merge_current, remove nodes/edges missing from incoming JSON (default: false). */
+  pruneMissing?: boolean;
+  /** Apply funnel metadata fields present in JSON (name, description, currency, etc.) (default: true). */
+  updateMeta?: boolean;
+}
+
+export interface IncrementalFeedDiff {
+  nodesAdded: number;
+  nodesUpdated: number;
+  nodesRemoved: number;
+  edgesAdded: number;
+  edgesUpdated: number;
+  edgesRemoved: number;
+  zonesUpdated: number;
+  metaFieldsUpdated: string[];
+}
+
 export interface IncrementalJsonPreview {
   valid: boolean;
   error?: string;
@@ -67,10 +89,88 @@ export interface IncrementalJsonPreview {
   incomingEdgesCount: number;
   incomingZonesCount: number;
   nestedSubfunnelsCount: number;
+  nodesAdded: number;
+  nodesUpdated: number;
+  nodesRemoved: number;
+  edgesAdded: number;
+  edgesUpdated: number;
+  edgesRemoved: number;
+  metaFieldsDetected: string[];
+  richFieldsDetected: string[];
+  hasExplicitDeletions: boolean;
   warnings: string[];
   summaryLines: string[];
   targetLabel: string;
   wouldLoop: boolean;
+}
+
+const DANGEROUS_KEYS = new Set(['__proto__', 'constructor', 'prototype']);
+
+/**
+ * Recursively strips prototype-pollution keys from untrusted JSON values.
+ */
+export function stripDangerousKeys<T>(value: T): T {
+  if (Array.isArray(value)) {
+    return value.map((item) => stripDangerousKeys(item)) as unknown as T;
+  }
+  if (value && typeof value === 'object') {
+    const out: Record<string, unknown> = {};
+    for (const [key, val] of Object.entries(value as Record<string, unknown>)) {
+      if (DANGEROUS_KEYS.has(key)) continue;
+      out[key] = stripDangerousKeys(val);
+    }
+    return out as T;
+  }
+  return value;
+}
+
+/**
+ * Allows only http(s) URLs or relative app paths starting with '/'.
+ * Rejects javascript:, data:, vbscript:, file:, etc.
+ */
+export function sanitizeSafeUrl(raw: unknown): string | undefined {
+  if (typeof raw !== 'string') return undefined;
+  const trimmed = raw.trim();
+  if (!trimmed) return undefined;
+  if (trimmed.startsWith('/') && !trimmed.startsWith('//')) return trimmed;
+  try {
+    const parsed = new URL(trimmed);
+    if (parsed.protocol === 'http:' || parsed.protocol === 'https:') {
+      return trimmed;
+    }
+    return undefined;
+  } catch {
+    return undefined;
+  }
+}
+
+/**
+ * Builds a clean, portable, zero-PII JSON representation of a funnel/subfunnel
+ * suitable for direct editing inside the incremental JSON updater.
+ */
+export function buildEditableFunnelJson(funnel: Funnel): Record<string, unknown> {
+  const out: Record<string, unknown> = {
+    id: funnel.id,
+    name: funnel.name,
+    description: funnel.description,
+    category: funnel.category,
+    status: funnel.status,
+    mode: funnel.mode,
+    currency: funnel.currency,
+  };
+  if (funnel.parentFunnelId) out.parentFunnelId = funnel.parentFunnelId;
+  if (funnel.ownerEntityType) out.ownerEntityType = funnel.ownerEntityType;
+  if (funnel.ownerEntityId) out.ownerEntityId = funnel.ownerEntityId;
+  if (funnel.ownerEntityLabel) out.ownerEntityLabel = funnel.ownerEntityLabel;
+  if (funnel.executiveBrief) out.executiveBrief = funnel.executiveBrief;
+  if (funnel.ownerRoster && funnel.ownerRoster.length > 0) out.ownerRoster = funnel.ownerRoster;
+  if (funnel.interfacePorts && funnel.interfacePorts.length > 0) out.interfacePorts = funnel.interfacePorts;
+  if (funnel.subfunnelLinks && Object.keys(funnel.subfunnelLinks).length > 0) out.subfunnelLinks = funnel.subfunnelLinks;
+  out.zones = funnel.zones ?? [];
+  out.nodes = funnel.nodes;
+  out.edges = funnel.edges;
+  if (funnel.documents && funnel.documents.length > 0) out.documents = funnel.documents;
+  return out;
 }
 
 /**
@@ -521,6 +621,65 @@ function countNestedSubfunnelsInJson(rawNodes: unknown[]): number {
   return count;
 }
 
+const RICH_NODE_KEYS = [
+  'dossier',
+  'nodeSpec',
+  'whatsappConfig',
+  'trafficConfig',
+  'automationConfig',
+  'themeConfig',
+  'offerState',
+  'slaConfig',
+  'opsRules',
+  'confidence',
+  'subflow',
+  'childFunnelId',
+] as const;
+
+const EDITABLE_META_KEYS = [
+  'name',
+  'description',
+  'category',
+  'status',
+  'mode',
+  'currency',
+  'executiveBrief',
+  'ownerRoster',
+  'interfacePorts',
+  'documents',
+] as const;
+
+function makeEmptyPreviewError(
+  mode: IncrementalFeedMode,
+  targetLabel: string,
+  error: string,
+  incomingName = '',
+): IncrementalJsonPreview {
+  return {
+    valid: false,
+    error,
+    mode,
+    incomingName,
+    incomingNodesCount: 0,
+    incomingEdgesCount: 0,
+    incomingZonesCount: 0,
+    nestedSubfunnelsCount: 0,
+    nodesAdded: 0,
+    nodesUpdated: 0,
+    nodesRemoved: 0,
+    edgesAdded: 0,
+    edgesUpdated: 0,
+    edgesRemoved: 0,
+    metaFieldsDetected: [],
+    richFieldsDetected: [],
+    hasExplicitDeletions: false,
+    warnings: [],
+    summaryLines: [],
+    targetLabel,
+    wouldLoop: false,
+  };
+}
+
 /**
  * Generates a safe preview/diff summary BEFORE incrementally feeding JSON into any layer.
  */
@@ -530,70 +689,92 @@ export function previewIncrementalJson(params: {
   targetFunnelId?: string;
   targetLabel: string;
   rawText: string;
+  options?: IncrementalFeedOptions;
 }): IncrementalJsonPreview {
-  const { allFunnels, mode, targetFunnelId, targetLabel, rawText } = params;
+  const { allFunnels, mode, targetFunnelId, targetLabel, rawText, options } = params;
   let parsed: unknown;
   try {
     parsed = JSON.parse(rawText);
   } catch {
-    return {
-      valid: false,
-      error: 'JSON inválido. Verifique vírgulas, aspas e chaves antes de alimentar.',
+    return makeEmptyPreviewError(
       mode,
-      incomingName: '',
-      incomingNodesCount: 0,
-      incomingEdgesCount: 0,
-      incomingZonesCount: 0,
-      nestedSubfunnelsCount: 0,
-      warnings: [],
-      summaryLines: [],
       targetLabel,
-      wouldLoop: false,
-    };
+      'JSON inválido. Verifique vírgulas, aspas e chaves antes de alimentar.',
+    );
   }
 
   if (!parsed || typeof parsed !== 'object' || Array.isArray(parsed)) {
-    return {
-      valid: false,
-      error: 'Esperado um objeto JSON com "nodes" (e opcionalmente "name", "edges", "zones").',
+    return makeEmptyPreviewError(
       mode,
-      incomingName: '',
-      incomingNodesCount: 0,
-      incomingEdgesCount: 0,
-      incomingZonesCount: 0,
-      nestedSubfunnelsCount: 0,
-      warnings: [],
-      summaryLines: [],
       targetLabel,
-      wouldLoop: false,
-    };
+      'Esperado um objeto JSON com "nodes", "edges", "zones", remoções ou metadados da camada.',
+    );
   }
 
-  const obj = parsed as Record<string, unknown>;
+  const obj = stripDangerousKeys(parsed as Record<string, unknown>);
   const rawNodes = Array.isArray(obj.nodes) ? obj.nodes : [];
   const rawEdges = Array.isArray(obj.edges) ? obj.edges : [];
   const rawZones = Array.isArray(obj.zones) ? obj.zones : [];
-  const incomingName = typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : 'Nova Camada JSON';
+  const removeNodeIds = Array.isArray(obj.removeNodeIds)
+    ? obj.removeNodeIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
+  const removeEdgeIds = Array.isArray(obj.removeEdgeIds)
+    ? obj.removeEdgeIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
+  const removeZoneIds = Array.isArray(obj.removeZoneIds)
+    ? obj.removeZoneIds.filter((x): x is string => typeof x === 'string' && x.trim().length > 0)
+    : [];
+
+  const metaFieldsDetected = EDITABLE_META_KEYS.filter((k) => obj[k] !== undefined);
+  const hasExplicitDeletions =
+    removeNodeIds.length > 0 || removeEdgeIds.length > 0 || removeZoneIds.length > 0;
+  const hasAnyPatch =
+    rawNodes.length > 0 ||
+    rawEdges.length > 0 ||
+    rawZones.length > 0 ||
+    hasExplicitDeletions ||
+    metaFieldsDetected.length > 0;
+
+  const incomingName =
+    typeof obj.name === 'string' && obj.name.trim() ? obj.name.trim() : 'Nova Camada JSON';
   const nestedSubfunnelsCount = countNestedSubfunnelsInJson(rawNodes);
   const warnings: string[] = [];
   const summaryLines: string[] = [];
 
-  if (rawNodes.length === 0) {
-    return {
-      valid: false,
-      error: 'O JSON precisa ter ao menos 1 etapa em "nodes".',
+  if (mode === 'attach_child' && rawNodes.length === 0) {
+    return makeEmptyPreviewError(
       mode,
-      incomingName,
-      incomingNodesCount: 0,
-      incomingEdgesCount: 0,
-      incomingZonesCount: 0,
-      nestedSubfunnelsCount: 0,
-      warnings,
-      summaryLines,
       targetLabel,
-      wouldLoop: false,
-    };
+      'Para criar um novo subfunil filho, o JSON precisa ter ao menos 1 etapa em "nodes".',
+      incomingName,
+    );
   }
+  if (mode === 'replace_current' && rawNodes.length === 0) {
+    return makeEmptyPreviewError(
+      mode,
+      targetLabel,
+      'Para substituir a camada, o JSON precisa ter ao menos 1 etapa em "nodes".',
+      incomingName,
+    );
+  }
+  if (mode === 'merge_current' && !hasAnyPatch) {
+    return makeEmptyPreviewError(
+      mode,
+      targetLabel,
+      'Nenhuma alteração encontrada. Envie "nodes", "edges", "zones", "removeNodeIds" ou metadados da camada.',
+      incomingName,
+    );
+  }
+
+  const richSet = new Set<string>();
+  for (const item of rawNodes) {
+    if (!item || typeof item !== 'object') continue;
+    const rec = item as Record<string, unknown>;
+    for (const key of RICH_NODE_KEYS) {
+      if (rec[key] !== undefined && rec[key] !== null) richSet.add(key);
+    }
+  }
+  const richFieldsDetected = Array.from(richSet);
 
   const candidateId = typeof obj.id === 'string' ? obj.id : undefined;
   const wouldLoop =
@@ -605,7 +786,19 @@ export function previewIncrementalJson(params: {
     warnings.push('Ciclo detectado: este JSON aponta para um funil que já é pai deste destino.');
   }
 
+  const pruneMissing = mode === 'merge_current' && options?.pruneMissing === true;
+  const updateMeta = options?.updateMeta !== false;
+
+  let nodesAdded = 0;
+  let nodesUpdated = 0;
+  let nodesRemoved = 0;
+  let edgesAdded = 0;
+  let edgesUpdated = 0;
+  let edgesRemoved = 0;
+
   if (mode === 'attach_child') {
+    nodesAdded = rawNodes.length;
+    edgesAdded = rawEdges.length;
     summaryLines.push(`Cria novo subfunil "${incomingName}" vinculado a ${targetLabel}.`);
     summaryLines.push(`${rawNodes.length} etapa(s), ${rawEdges.length} conexão(ões) e ${rawZones.length} fase(s).`);
     if (targetFunnelId) {
@@ -617,22 +810,111 @@ export function previewIncrementalJson(params: {
     }
   } else if (mode === 'merge_current') {
     const existing = targetFunnelId ? allFunnels.find((f) => f.id === targetFunnelId) : undefined;
-    const existingNodeIds = new Set((existing?.nodes ?? []).map((n) => n.id));
-    let updatedCount = 0;
-    let addedCount = 0;
+    const existingNodes = existing?.nodes ?? [];
+    const existingEdges = existing?.edges ?? [];
+    const existingNodeIds = new Set(existingNodes.map((n) => n.id));
+    const existingEdgeKeys = new Set(existingEdges.map((e) => e.id || `${e.source}->${e.target}`));
+    const incomingNodeIds = new Set<string>();
+    const incomingEdgeKeys = new Set<string>();
+
     for (const item of rawNodes) {
-      const id = item && typeof item === 'object' ? (item as { id?: string }).id : undefined;
-      if (id && existingNodeIds.has(id)) updatedCount += 1;
-      else addedCount += 1;
+      const id =
+        item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'
+          ? (item as { id: string }).id.trim()
+          : '';
+      if (id) incomingNodeIds.add(id);
+      if (id && existingNodeIds.has(id)) nodesUpdated += 1;
+      else nodesAdded += 1;
     }
-    summaryLines.push(`Mescla dentro de ${targetLabel} sem apagar etapas existentes.`);
-    summaryLines.push(`${addedCount} etapa(s) nova(s) · ${updatedCount} etapa(s) atualizada(s).`);
+
+    const removedNodeIdSet = new Set(removeNodeIds.filter((id) => existingNodeIds.has(id)));
+    if (pruneMissing && rawNodes.length > 0) {
+      for (const id of existingNodeIds) {
+        if (!incomingNodeIds.has(id)) removedNodeIdSet.add(id);
+      }
+    }
+    nodesRemoved = removedNodeIdSet.size;
+
+    for (const item of rawEdges) {
+      if (!item || typeof item !== 'object') continue;
+      const e = item as { id?: unknown; source?: unknown; target?: unknown };
+      const key =
+        typeof e.id === 'string' && e.id.trim()
+          ? e.id.trim()
+          : `${typeof e.source === 'string' ? e.source : ''}->${typeof e.target === 'string' ? e.target : ''}`;
+      if (key) incomingEdgeKeys.add(key);
+      if (key && existingEdgeKeys.has(key)) edgesUpdated += 1;
+      else edgesAdded += 1;
+    }
+
+    const removedEdgeKeySet = new Set(removeEdgeIds.filter((id) => existingEdgeKeys.has(id)));
+    for (const e of existingEdges) {
+      const key = e.id || `${e.source}->${e.target}`;
+      if (removedNodeIdSet.has(e.source) || removedNodeIdSet.has(e.target)) {
+        removedEdgeKeySet.add(key);
+      } else if (pruneMissing && rawEdges.length > 0 && !incomingEdgeKeys.has(key)) {
+        removedEdgeKeySet.add(key);
+      }
+    }
+    edgesRemoved = removedEdgeKeySet.size;
+
+    summaryLines.push(
+      pruneMissing
+        ? `Sincroniza ${targetLabel}: mantém snapshot e remove itens ausentes no JSON.`
+        : `Atualiza ${targetLabel} preservando campos, posições e etapas não citadas.`,
+    );
+    const parts: string[] = [];
+    if (nodesAdded > 0) parts.push(`+${nodesAdded} novo(s)`);
+    if (nodesUpdated > 0) parts.push(`~${nodesUpdated} atualizado(s)`);
+    if (nodesRemoved > 0) parts.push(`-${nodesRemoved} removido(s)`);
+    if (parts.length > 0) summaryLines.push(`Etapas: ${parts.join(' · ')}.`);
+
+    const edgeParts: string[] = [];
+    if (edgesAdded > 0) edgeParts.push(`+${edgesAdded} nova(s)`);
+    if (edgesUpdated > 0) edgeParts.push(`~${edgesUpdated} atualizada(s)`);
+    if (edgesRemoved > 0) edgeParts.push(`-${edgesRemoved} removida(s)`);
+    if (edgeParts.length > 0) summaryLines.push(`Conexões: ${edgeParts.join(' · ')}.`);
+
+    if (pruneMissing && nodesRemoved > 0) {
+      warnings.push(
+        `Modo sincronização: ${nodesRemoved} etapa(s) ausente(s) no JSON será(ão) removida(s). Um snapshot será salvo antes.`,
+      );
+    } else if (hasExplicitDeletions) {
+      warnings.push(
+        `Remoção explícita: ${removeNodeIds.length} etapa(s), ${removeEdgeIds.length} conexão(ões), ${removeZoneIds.length} fase(s).`,
+      );
+    }
   } else {
-    summaryLines.push(`Substitui o conteúdo interno de ${targetLabel} mantendo o vínculo com o pai.`);
-    summaryLines.push(`Novo mapa: ${rawNodes.length} etapa(s) e ${rawEdges.length} conexão(ões).`);
+    const existing = targetFunnelId ? allFunnels.find((f) => f.id === targetFunnelId) : undefined;
+    const existingNodes = existing?.nodes ?? [];
+    const existingEdges = existing?.edges ?? [];
+    const existingNodeIds = new Set(existingNodes.map((n) => n.id));
+    const incomingNodeIds = new Set<string>();
+    for (const item of rawNodes) {
+      const id =
+        item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string'
+          ? (item as { id: string }).id.trim()
+          : '';
+      if (id) incomingNodeIds.add(id);
+      if (id && existingNodeIds.has(id)) nodesUpdated += 1;
+      else nodesAdded += 1;
+    }
+    for (const id of existingNodeIds) {
+      if (!incomingNodeIds.has(id)) nodesRemoved += 1;
+    }
+    edgesAdded = rawEdges.length;
+    edgesRemoved = existingEdges.length;
+    summaryLines.push(`Substitui o conteúdo interno de ${targetLabel} mantendo vínculo com o pai.`);
+    summaryLines.push(`Novo mapa: ${rawNodes.length} etapa(s), ${rawEdges.length} conexão(ões) e ${rawZones.length} fase(s).`);
     warnings.push('A versão anterior será salva automaticamente no histórico de versões.');
   }
 
+  if (updateMeta && metaFieldsDetected.length > 0) {
+    summaryLines.push(`Metadados da camada: ${metaFieldsDetected.join(', ')}.`);
+  }
+  if (richFieldsDetected.length > 0) {
+    summaryLines.push(`Campos ricos detectados e preservados: ${richFieldsDetected.join(', ')}.`);
+  }
   if (nestedSubfunnelsCount > 0) {
     summaryLines.push(`Detectadas ${nestedSubfunnelsCount} sub-camada(s) aninhada(s) dentro do JSON.`);
   }
@@ -646,6 +928,15 @@ export function previewIncrementalJson(params: {
     incomingEdgesCount: rawEdges.length,
     incomingZonesCount: rawZones.length,
     nestedSubfunnelsCount,
+    nodesAdded,
+    nodesUpdated,
+    nodesRemoved,
+    edgesAdded,
+    edgesUpdated,
+    edgesRemoved,
+    metaFieldsDetected,
+    richFieldsDetected,
+    hasExplicitDeletions,
     warnings,
     summaryLines,
     targetLabel,
@@ -653,25 +944,74 @@ export function previewIncrementalJson(params: {
   };
 }
 
+function isPlainObject(v: unknown): v is Record<string, unknown> {
+  return Boolean(v) && typeof v === 'object' && !Array.isArray(v);
+}
+
 /**
- * Helper to sanitize edges returned by incremental JSON merges so duplicate IDs do not collide.
+ * Deep-merges two plain objects while skipping undefined keys so partial JSON patches
+ * never erase existing fields. Arrays and primitive values replace the previous value.
  */
-export function mergeEdgesUnique(existing: FunnelEdge[], incoming: FunnelEdge[]): FunnelEdge[] {
+function deepMergeDefined<T>(base: T, patch: Partial<T>): T {
+  if (!isPlainObject(base) || !isPlainObject(patch)) {
+    return (patch !== undefined ? patch : base) as T;
+  }
+  const out: Record<string, unknown> = { ...base };
+  for (const [key, val] of Object.entries(patch)) {
+    if (DANGEROUS_KEYS.has(key) || val === undefined) continue;
+    if (isPlainObject(val) && isPlainObject(out[key])) {
+      out[key] = deepMergeDefined(out[key], val);
+    } else {
+      out[key] = val;
+    }
+  }
+  return out as T;
+}
+
+/**
+ * Helper to sanitize edges returned by incremental JSON merges so duplicate IDs do not collide
+ * and omitted fields are preserved on existing edges.
+ */
+export function mergeEdgesUnique(
+  existing: FunnelEdge[],
+  incoming: Array<Partial<FunnelEdge> & { source: string; target: string }>,
+): FunnelEdge[] {
   const map = new Map<string, FunnelEdge>();
   for (const e of existing) {
     map.set(e.id || `${e.source}->${e.target}`, e);
   }
   for (const e of incoming) {
     const key = e.id || `${e.source}->${e.target}`;
-    map.set(key, { ...map.get(key), ...e });
+    const prev = map.get(key);
+    if (prev) {
+      map.set(key, deepMergeDefined(prev, e));
+    } else {
+      map.set(key, {
+        id: e.id || key,
+        source: e.source,
+        target: e.target,
+        conversionRate: typeof e.conversionRate === 'number' ? e.conversionRate : 100,
+        volume: typeof e.volume === 'number' ? e.volume : 0,
+        ...(e.label !== undefined ? { label: e.label } : {}),
+        ...(e.splitWeight !== undefined ? { splitWeight: e.splitWeight } : {}),
+        ...(e.sourcePort !== undefined ? { sourcePort: e.sourcePort } : {}),
+        ...(e.targetPort !== undefined ? { targetPort: e.targetPort } : {}),
+        ...(e.edgeKind !== undefined ? { edgeKind: e.edgeKind } : {}),
+      });
+    }
   }
   return Array.from(map.values());
 }
 
 /**
- * Helper to merge nodes preserving positions of untouched nodes and offsetting new nodes cleanly.
+ * Helper to merge nodes preserving untouched fields/positions and deep-merging nested configs.
  */
-export function mergeNodesSafe(existing: FunnelNode[], incoming: FunnelNode[]): FunnelNode[] {
+export function mergeNodesSafe(
+  existing: FunnelNode[],
+  incoming: FunnelNode[],
+  options?: { preservePositions?: boolean },
+): FunnelNode[] {
+  const preservePositions = options?.preservePositions ?? false;
   const byId = new Map(existing.map((n) => [n.id, n]));
   const maxX = existing.reduce((m, n) => Math.max(m, n.x), 0);
   let offsetIndex = 0;
@@ -679,18 +1019,17 @@ export function mergeNodesSafe(existing: FunnelNode[], incoming: FunnelNode[]): 
   for (const n of incoming) {
     if (byId.has(n.id)) {
       const prev = byId.get(n.id)!;
-      byId.set(n.id, {
-        ...prev,
-        ...n,
-        x: n.x !== undefined ? n.x : prev.x,
-        y: n.y !== undefined ? n.y : prev.y,
-        metrics: { ...prev.metrics, ...n.metrics },
-      });
+      const merged = deepMergeDefined(prev, n);
+      if (preservePositions) {
+        merged.x = prev.x;
+        merged.y = prev.y;
+      }
+      byId.set(n.id, merged);
     } else {
       byId.set(n.id, {
         ...n,
-        x: n.x || maxX + 360 + (offsetIndex % 3) * 320,
-        y: n.y || 80 + Math.floor(offsetIndex / 3) * 260,
+        x: typeof n.x === 'number' && n.x !== 0 ? n.x : maxX + 360 + (offsetIndex % 3) * 320,
+        y: typeof n.y === 'number' && n.y !== 0 ? n.y : 80 + Math.floor(offsetIndex / 3) * 260,
       });
       offsetIndex += 1;
     }
