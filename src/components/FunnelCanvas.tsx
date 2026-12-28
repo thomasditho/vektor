@@ -93,7 +93,12 @@ import {
   inferEdgeKind,
   PRODUCT_LINKABLE_NODE_TYPES,
   simulateFunnelFlow,
+  type EdgeRoutingStyle,
 } from '../shared/funnelMath';
+import {
+  detectCollapsibleBranchClusters,
+  isSecondaryCanvasEdge,
+} from '../shared/canvasBranchGroups';
 import { computeCustomMetricValues, isNonSalesCategory } from '../shared/universalMetrics';
 import {
   AUTOMATION_ACTION_LABELS,
@@ -607,7 +612,10 @@ export function FunnelCanvas({
     origins: Map<string, { x: number; y: number }>;
   } | null>(null);
 
-  // Phase Zone drag/resize state
+  const [edgeRoutingStyle, setEdgeRoutingStyle] = useState<EdgeRoutingStyle>('orthogonal');
+  const [collapsedClusterIds, setCollapsedClusterIds] = useState<Set<string>>(() => new Set());
+
+  // Phase Zone drag/resize state (also stores contained node origins so dragging a zone moves its cards together!)
   const zoneInteractionRef = useRef<{
     zoneId: string;
     kind: 'move' | 'resize';
@@ -617,6 +625,7 @@ export function FunnelCanvas({
     origY: number;
     origW: number;
     origH: number;
+    childOrigins: Map<string, { x: number; y: number }>;
   } | null>(null);
   const [editingZoneId, setEditingZoneId] = useState<string | null>(null);
   const [editingZoneValue, setEditingZoneValue] = useState('');
@@ -1240,14 +1249,16 @@ export function FunnelCanvas({
         const zi = zoneInteractionRef.current;
         const dx = (e.clientX - zi.mouseX) / zoom;
         const dy = (e.clientY - zi.mouseY) / zoom;
+        const snapDx = Math.round(dx / 10) * 10;
+        const snapDy = Math.round(dy / 10) * 10;
         setLocalZones((prev) =>
           prev.map((z) => {
             if (z.id !== zi.zoneId) return z;
             if (zi.kind === 'move') {
               return {
                 ...z,
-                x: Math.round((zi.origX + dx) / 10) * 10,
-                y: Math.round((zi.origY + dy) / 10) * 10,
+                x: zi.origX + snapDx,
+                y: zi.origY + snapDy,
               };
             }
             return {
@@ -1257,6 +1268,19 @@ export function FunnelCanvas({
             };
           }),
         );
+        if (zi.kind === 'move' && zi.childOrigins.size > 0) {
+          setLocalNodes((prev) =>
+            prev.map((n) => {
+              const orig = zi.childOrigins.get(n.id);
+              if (!orig) return n;
+              return {
+                ...n,
+                x: orig.x + snapDx,
+                y: orig.y + snapDy,
+              };
+            }),
+          );
+        }
         setIsDirty(true);
       } else if (isPanning && panStartRef.current) {
         setPan({
@@ -1821,6 +1845,65 @@ ${nodeSvg}
     () => new Map(displayedGraph.nodes.map((n) => [n.id, n])),
     [displayedGraph.nodes],
   );
+
+  // Detect collapsible objection/loss and recovery branch clusters hanging off spine cards
+  const branchClusters = useMemo(
+    () => detectCollapsibleBranchClusters(displayedGraph.nodes, displayedGraph.edges),
+    [displayedGraph.nodes, displayedGraph.edges],
+  );
+
+  const clustersByParentId = useMemo(() => {
+    const map = new Map<string, typeof branchClusters>();
+    for (const c of branchClusters) {
+      const list = map.get(c.parentNodeId) ?? [];
+      list.push(c);
+      map.set(c.parentNodeId, list);
+    }
+    return map;
+  }, [branchClusters]);
+
+  const collapsedHidden = useMemo(() => {
+    const nodeIds = new Set<string>();
+    const edgeIds = new Set<string>();
+    if (collapsedClusterIds.size === 0) return { nodeIds, edgeIds };
+    for (const c of branchClusters) {
+      if (!collapsedClusterIds.has(c.id)) continue;
+      for (const nid of c.nodeIds) nodeIds.add(nid);
+      for (const eid of c.edgeIds) edgeIds.add(eid);
+    }
+    return { nodeIds, edgeIds };
+  }, [branchClusters, collapsedClusterIds]);
+
+  const allClustersCollapsed =
+    branchClusters.length > 0 && branchClusters.every((c) => collapsedClusterIds.has(c.id));
+
+  const handleToggleCluster = (clusterId: string) => {
+    setCollapsedClusterIds((prev) => {
+      const next = new Set(prev);
+      if (next.has(clusterId)) next.delete(clusterId);
+      else next.add(clusterId);
+      return next;
+    });
+  };
+
+  const handleToggleCollapseAllClusters = () => {
+    if (allClustersCollapsed) {
+      setCollapsedClusterIds(new Set());
+    } else {
+      setCollapsedClusterIds(new Set(branchClusters.map((c) => c.id)));
+    }
+  };
+
+  // Detect loopback edges so they stay visually lighter and calm
+  const canvasBackEdgeIds = useMemo(() => {
+    const set = new Set<string>();
+    for (const e of displayedGraph.edges) {
+      const s = nodeMap.get(e.source);
+      const t = nodeMap.get(e.target);
+      if (s && t && t.x < s.x - 40) set.add(e.id);
+    }
+    return set;
+  }, [displayedGraph.edges, nodeMap]);
 
   // Fase 1: Layer filtering (Tudo / Principal / Recuperação / Perdas)
   const layerVisibility = useMemo(() => {
@@ -4186,15 +4269,29 @@ ${nodeSvg}
               </>
             ) : (
               <>
-            {/* Background Phase Containers (FunnelZones — light frosted frames on Ice Blue #EFF6FF canvas) */}
+            {/* Background Phase Containers (FunnelZones — clear bold headers, move contained cards together) */}
             {!activeParentSubflowNode && localZones.map((zone) => {
               const zoneStyles: Record<FunnelZone['color'], string> = {
-                slate: 'bg-slate-200/30 border-slate-300/90 text-slate-700',
-                blue: 'bg-blue-50/50 border-blue-200 text-blue-900',
-                emerald: 'bg-emerald-50/50 border-emerald-200 text-emerald-900',
-                amber: 'bg-amber-50/55 border-amber-200 text-amber-900',
-                indigo: 'bg-indigo-50/50 border-indigo-200 text-indigo-900',
+                slate: 'bg-slate-200/35 border-slate-400/70 text-slate-900',
+                blue: 'bg-blue-50/65 border-blue-300/90 text-blue-950',
+                emerald: 'bg-emerald-50/65 border-emerald-300/90 text-emerald-950',
+                amber: 'bg-amber-50/70 border-amber-300/90 text-amber-950',
+                indigo: 'bg-indigo-50/65 border-indigo-300/90 text-indigo-950',
               };
+              const zoneHeaderBg: Record<FunnelZone['color'], string> = {
+                slate: 'border-slate-300/80 bg-white/55',
+                blue: 'border-blue-200/90 bg-blue-100/45',
+                emerald: 'border-emerald-200/90 bg-emerald-100/45',
+                amber: 'border-amber-200/90 bg-amber-100/50',
+                indigo: 'border-indigo-200/90 bg-indigo-100/45',
+              };
+              const containedCount = displayedGraph.nodes.filter((n) => {
+                if (collapsedHidden.nodeIds.has(n.id)) return false;
+                const sz = getNodeSize(n);
+                const cx = n.x + sz.width / 2;
+                const cy = n.y + sz.height / 2;
+                return cx >= zone.x && cx <= zone.x + zone.width && cy >= zone.y && cy <= zone.y + zone.height;
+              }).length;
               return (
                 <div
                   key={zone.id}
@@ -4205,13 +4302,22 @@ ${nodeSvg}
                     height: zone.height,
                     zIndex: 0,
                   }}
-                  className={`pointer-events-none absolute rounded-2xl border border-dashed ${zoneStyles[zone.color]} group/zone`}
+                  className={`pointer-events-none absolute rounded-2xl border-[1.5px] ${zoneStyles[zone.color]} group/zone`}
                 >
                   <div
                     data-zone-handle="true"
                     onPointerDown={(e) => {
                       if (isReadOnlyVariation || editingZoneId === zone.id) return;
                       e.stopPropagation();
+                      const childOrigins = new Map<string, { x: number; y: number }>();
+                      for (const n of localNodes) {
+                        const sz = getNodeSize(n);
+                        const cx = n.x + sz.width / 2;
+                        const cy = n.y + sz.height / 2;
+                        if (cx >= zone.x && cx <= zone.x + zone.width && cy >= zone.y && cy <= zone.y + zone.height) {
+                          childOrigins.set(n.id, { x: n.x, y: n.y });
+                        }
+                      }
                       zoneInteractionRef.current = {
                         zoneId: zone.id,
                         kind: 'move',
@@ -4221,9 +4327,11 @@ ${nodeSvg}
                         origY: zone.y,
                         origW: zone.width,
                         origH: zone.height,
+                        childOrigins,
                       };
                     }}
-                    className="pointer-events-auto px-3 py-2 flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing"
+                    title="Arraste para mover a fase e todas as etapas dentro dela"
+                    className={`pointer-events-auto px-4 py-2.5 rounded-t-[14px] border-b flex items-center justify-between gap-2 cursor-grab active:cursor-grabbing ${zoneHeaderBg[zone.color]}`}
                   >
                     {editingZoneId === zone.id ? (
                       <input
@@ -4237,21 +4345,26 @@ ${nodeSvg}
                           if (e.key === 'Enter') commitZoneLabel();
                           if (e.key === 'Escape') setEditingZoneId(null);
                         }}
-                        className="text-xs font-semibold bg-[#09090B] border border-[#cbd5e1] rounded px-1.5 py-0.5 text-[#F1F5F9] focus:outline-none"
+                        className="text-sm font-bold bg-[#09090B] border border-[#cbd5e1] rounded px-1.5 py-0.5 text-[#F1F5F9] focus:outline-none"
                       />
                     ) : (
-                      <span
-                        onDoubleClick={(e) => {
-                          e.stopPropagation();
-                          if (isReadOnlyVariation) return;
-                          setEditingZoneId(zone.id);
-                          setEditingZoneValue(zone.label);
-                        }}
-                        title="Duplo clique para renomear fase"
-                        className="text-xs font-semibold tracking-tight select-none cursor-text"
-                      >
-                        {zone.label}
-                      </span>
+                      <div className="flex items-center gap-2 min-w-0">
+                        <span
+                          onDoubleClick={(e) => {
+                            e.stopPropagation();
+                            if (isReadOnlyVariation) return;
+                            setEditingZoneId(zone.id);
+                            setEditingZoneValue(zone.label);
+                          }}
+                          title="Duplo clique para renomear fase · Arraste para mover com os cards"
+                          className="text-[13.5px] font-bold tracking-tight select-none cursor-text truncate"
+                        >
+                          {zone.label}
+                        </span>
+                        <span className="text-[11px] font-semibold opacity-60 tabular-nums shrink-0">
+                          {containedCount} {containedCount === 1 ? 'etapa' : 'etapas'}
+                        </span>
+                      </div>
                     )}
                     {!isReadOnlyVariation && (
                       <div className="flex items-center gap-1 opacity-0 group-hover/zone:opacity-100 transition-opacity">
@@ -4321,6 +4434,7 @@ ${nodeSvg}
                           origY: zone.y,
                           origW: zone.width,
                           origH: zone.height,
+                          childOrigins: new Map(),
                         };
                       }}
                       title="Arrastar para redimensionar fase"
@@ -4419,12 +4533,21 @@ ${nodeSvg}
                     ? (hoveredNodeId ?? (selectedNodeIds.length === 1 ? selectedNodeIds[0] : null))
                     : null;
                 const isLargeMap = displayedGraph.edges.length >= 6;
-                const allObstacleBoxes = displayedGraph.nodes.map((n) => {
-                  const sz = getNodeSize(n);
-                  return { id: n.id, x: n.x, y: n.y, width: sz.width, height: sz.height };
-                });
+                const allObstacleBoxes = displayedGraph.nodes
+                  .filter((n) => !collapsedHidden.nodeIds.has(n.id))
+                  .map((n) => {
+                    const sz = getNodeSize(n);
+                    return { id: n.id, x: n.x, y: n.y, width: sz.width, height: sz.height };
+                  });
 
                 return displayedGraph.edges.map((edge) => {
+                  if (
+                    collapsedHidden.edgeIds.has(edge.id) ||
+                    collapsedHidden.nodeIds.has(edge.source) ||
+                    collapsedHidden.nodeIds.has(edge.target)
+                  ) {
+                    return null;
+                  }
                   const src = nodeMap.get(edge.source);
                   const dst = nodeMap.get(edge.target);
                   if (!src || !dst) return null;
@@ -4441,6 +4564,7 @@ ${nodeSvg}
                     edge.sourcePort,
                     edge.targetPort,
                     edgeObstacles,
+                    edgeRoutingStyle,
                   );
 
                   const isSelected = selectedEdgeId === edge.id;
@@ -4450,6 +4574,7 @@ ${nodeSvg}
                   const isBottleneckEdge = xrayMode && kpis.bottleneckEdge?.edgeId === edge.id;
                   const isHealthyXray = xrayMode && !isBottleneckEdge && edge.conversionRate >= 30;
                   const kind = edge.edgeKind ?? 'default';
+                  const isSecondaryEdge = isSecondaryCanvasEdge(edge, canvasBackEdgeIds, dst);
 
                   const isConnectedToFocus = Boolean(
                     activeFocusNodeId &&
@@ -4477,8 +4602,7 @@ ${nodeSvg}
                       ? Number((edge.conversionRate - controlEdge.conversionRate).toFixed(1))
                       : null;
 
-                  // Semantic colors stay clear & recognizable on every map size:
-                  // main flow (slate + blue pulse), positive (emerald), negative (red), recovery (amber)
+                  // Clear visual weight hierarchy: thick crisp main spine vs calm thin secondary rails
                   const strokeColor = isSelected
                     ? '#09090B'
                     : isTopLeakEdge || isBottleneckEdge
@@ -4488,24 +4612,26 @@ ${nodeSvg}
                         : isHealthyXray
                           ? '#059669'
                           : isDimmedByFocus || isDimmedBySmartFilter || isDimmedByLeadPath
-                            ? 'rgba(100,116,139,0.22)'
+                            ? 'rgba(100,116,139,0.18)'
                             : xrayMode
                               ? 'rgba(71,85,105,0.55)'
                               : kind === 'positive'
                                 ? isConnectedToFocus
-                                  ? '#059669'
-                                  : 'rgba(5,150,105,0.52)'
+                                  ? '#047857'
+                                  : '#059669'
                                 : kind === 'negative'
                                   ? isConnectedToFocus
                                     ? '#DC2626'
-                                    : 'rgba(220,38,38,0.5)'
+                                    : 'rgba(220,38,38,0.42)'
                                   : kind === 'recovery'
                                     ? isConnectedToFocus
                                       ? '#D97706'
-                                      : 'rgba(217,119,6,0.52)'
+                                      : 'rgba(217,119,6,0.46)'
                                     : isConnectedToFocus
-                                      ? '#1E40AF'
-                                      : 'rgba(51,65,85,0.46)';
+                                      ? '#0F172A'
+                                      : canvasBackEdgeIds.has(edge.id)
+                                        ? 'rgba(100,116,139,0.42)'
+                                        : '#334155';
 
                   const flowColor = isSelected || isInLeadPath
                     ? '#09090B'
@@ -4521,10 +4647,9 @@ ${nodeSvg}
                               ? '#D97706'
                               : '#2563EB';
 
-                  const flowAnimClass =
-                    isSelected || isBottleneckEdge || isTopLeakEdge || isInLeadPath || isConnectedToFocus
-                      ? 'vk-edge-flow-fast'
-                      : 'vk-edge-flow';
+                  const isHighlightedEdge =
+                    isSelected || isBottleneckEdge || isTopLeakEdge || isInLeadPath || isConnectedToFocus;
+                  const flowAnimClass = isHighlightedEdge ? 'vk-edge-flow-fast' : 'vk-edge-flow';
 
                   const markerEnd = isSelected || isInLeadPath
                     ? 'url(#arrow-active)'
@@ -4571,12 +4696,27 @@ ${nodeSvg}
                       ? 'text-white/55'
                       : 'text-slate-400';
 
+                  const baseStrokeWidth =
+                    leakMapMode && leakInfo
+                      ? Math.max(2.4, leakInfo.strokeWidth)
+                      : isBottleneckEdge
+                        ? 3.8
+                        : isHighlightedEdge
+                          ? 3.2
+                          : isSecondaryEdge
+                            ? 1.5
+                            : 2.85;
+
+                  // Only animate the directional pulse on primary spine or actively focused edges
+                  // so secondary objection/recovery/return lines stay calm and legible.
+                  const showFlowPulse = !isEdgeDimmed && (!isSecondaryEdge || isHighlightedEdge);
+
                   return (
                     <g
                       key={edge.id}
                       data-edge-item="true"
                       style={{
-                        opacity: isEdgeDimmed ? 0.14 : 1,
+                        opacity: isEdgeDimmed ? (canvasLayerFilter === 'main' ? 0.08 : 0.14) : 1,
                       }}
                       onClick={(e) => {
                         e.stopPropagation();
@@ -4592,35 +4732,30 @@ ${nodeSvg}
                         d={geom.pathD}
                         fill="none"
                         stroke={strokeColor}
-                        strokeWidth={
-                          leakMapMode && leakInfo
-                            ? Math.max(2.4, leakInfo.strokeWidth)
-                            : isBottleneckEdge
-                              ? 3.6
-                              : isSelected || isConnectedToFocus || isInLeadPath
-                                ? 3.0
-                                : 2.4
-                        }
+                        strokeWidth={baseStrokeWidth}
+                        strokeDasharray={isSecondaryEdge && !isHighlightedEdge ? '5 6' : undefined}
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
                         markerEnd={markerEnd}
                         className="transition-colors group-hover:stroke-[#09090B]"
                       />
-                      {/* Always-alive directional flow pulse (dash+gap divides evenly into 36px for seamless loop) */}
-                      {!isEdgeDimmed && (
+                      {/* Directional flow pulse on primary spine or focused edges */}
+                      {showFlowPulse && (
                         <path
                           d={geom.pathD}
                           fill="none"
                           stroke={flowColor}
                           strokeWidth={
                             leakMapMode && leakInfo
-                              ? Math.max(2.2, leakInfo.strokeWidth * 0.78)
-                              : isSelected || isConnectedToFocus || isBottleneckEdge || isInLeadPath
-                                ? 2.7
-                                : 2.2
+                              ? Math.max(2.2, leakInfo.strokeWidth * 0.75)
+                              : isHighlightedEdge
+                                ? 2.6
+                                : 2.1
                           }
                           strokeLinecap="round"
                           strokeDasharray={kind === 'negative' ? '5 7' : '7 11'}
                           pointerEvents="none"
-                          opacity={isSelected || isConnectedToFocus || isBottleneckEdge || isTopLeakEdge || isInLeadPath ? 1 : 0.9}
+                          opacity={isHighlightedEdge ? 1 : 0.85}
                           className={flowAnimClass}
                         />
                       )}
@@ -4824,7 +4959,7 @@ ${nodeSvg}
               });
 
               return displayedGraph.nodes
-                .filter((node) => visibleNodeIds.has(node.id))
+                .filter((node) => visibleNodeIds.has(node.id) && !collapsedHidden.nodeIds.has(node.id))
                 .map((node) => {
                 const isSelected = selectedNodeIds.includes(node.id);
                 const cardWidth = getNodeCardWidth(node);
@@ -5299,6 +5434,49 @@ ${nodeSvg}
                       </div>
                     );
                   })()}
+                  {!activeParentSubflowNode && (() => {
+                    const nodeClusters = clustersByParentId.get(node.id);
+                    if (!nodeClusters || nodeClusters.length === 0) return null;
+                    return (
+                      <div className="px-2.5 pb-2 pt-1 flex flex-wrap gap-1.5 border-t border-slate-200/60">
+                        {nodeClusters.map((cluster) => {
+                          const isCollapsed = collapsedClusterIds.has(cluster.id);
+                          const toneClass =
+                            cluster.kind === 'negative'
+                              ? isCollapsed
+                                ? 'bg-rose-600 text-white border-rose-600'
+                                : 'bg-rose-50 text-rose-700 border-rose-200 hover:bg-rose-100'
+                              : isCollapsed
+                                ? 'bg-amber-500 text-white border-amber-500'
+                                : 'bg-amber-50 text-amber-800 border-amber-200 hover:bg-amber-100';
+                          return (
+                            <button
+                              key={cluster.id}
+                              type="button"
+                              onPointerDown={(e) => e.stopPropagation()}
+                              onClick={(e) => {
+                                e.stopPropagation();
+                                handleToggleCluster(cluster.id);
+                              }}
+                              title={
+                                isCollapsed
+                                  ? `Expandir ${cluster.label}`
+                                  : `Recolher ${cluster.label}`
+                              }
+                              className={`px-2 py-0.5 rounded-md border text-[10px] font-semibold inline-flex items-center gap-1 cursor-pointer transition-colors ${toneClass}`}
+                            >
+                              {isCollapsed ? (
+                                <ChevronRight className="w-3 h-3 shrink-0" />
+                              ) : (
+                                <ChevronDown className="w-3 h-3 shrink-0" />
+                              )}
+                              <span>{cluster.label}</span>
+                            </button>
+                          );
+                        })}
+                      </div>
+                    );
+                  })()}
                   </div>
                 );
               });
@@ -5335,6 +5513,17 @@ ${nodeSvg}
             setSpotlightLeadId={setSpotlightLeadId}
             leads={funnel.leads ?? []}
             displayedNodes={displayedGraph.nodes}
+            edgeRoutingStyle={edgeRoutingStyle}
+            onToggleEdgeRouting={() =>
+              setEdgeRoutingStyle((prev) => (prev === 'orthogonal' ? 'bezier' : 'orthogonal'))
+            }
+            happyPathOnly={canvasLayerFilter === 'main'}
+            onToggleHappyPath={() =>
+              setCanvasLayerFilter((prev) => (prev === 'main' ? 'all' : 'main'))
+            }
+            clustersCount={branchClusters.length}
+            allClustersCollapsed={allClustersCollapsed}
+            onToggleCollapseAllClusters={handleToggleCollapseAllClusters}
           />
 
           {(showAllLayers ? unifiedMapData.nodes.length > 0 : displayedGraph.nodes.length > 0) && (

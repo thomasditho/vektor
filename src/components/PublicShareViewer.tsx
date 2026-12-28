@@ -23,7 +23,9 @@ import {
   computeLeadPath,
   computeSmartEdgeGeometry,
   getNodeDefaultDimensions,
+  type EdgeRoutingStyle,
 } from '../shared/funnelMath.ts';
+import { isSecondaryCanvasEdge } from '../shared/canvasBranchGroups.ts';
 import { getExtendedNodeSpec } from '../shared/extendedNodeSpecs.ts';
 import { nodeMatchesConfidenceFilter } from '../shared/executiveBrief.ts';
 import { buildPresentationBlueprint, formatMoney } from '../shared/presentationReport.ts';
@@ -141,6 +143,8 @@ export function PublicShareViewer({ token }: { token: string }) {
   const [canvasTool, setCanvasTool] = useState<'pan' | 'select'>('pan');
   const [isAligned, setIsAligned] = useState(false);
   const [hideBackEdges, setHideBackEdges] = useState(false);
+  const [edgeRoutingStyle, setEdgeRoutingStyle] = useState<EdgeRoutingStyle>('orthogonal');
+  const [happyPathOnly, setHappyPathOnly] = useState(false);
   const [activeTrace, setActiveTrace] = useState<
     { kind: 'lead'; id: string } | { kind: 'node'; id: string } | null
   >(null);
@@ -1125,23 +1129,36 @@ export function PublicShareViewer({ token }: { token: string }) {
               }}
             >
               {/* Zones */}
-              {(displayFunnel.zones ?? []).map((zone) => (
-                <div
-                  key={zone.id}
-                  style={{
-                    position: 'absolute',
-                    left: zone.x,
-                    top: zone.y,
-                    width: zone.width,
-                    height: zone.height,
-                  }}
-                  className={`rounded-2xl border border-dashed ${ZONE_BG[zone.color ?? 'slate'] ?? ZONE_BG.slate} pointer-events-none`}
-                >
-                  <div className="px-4 py-2 text-xs font-semibold opacity-80">{zone.label}</div>
-                </div>
-              ))}
+              {(displayFunnel.zones ?? []).map((zone) => {
+                const count = (displayFunnel.nodes ?? []).filter((n) => {
+                  const d = getNodeDefaultDimensions(n);
+                  const cx = n.x + d.width / 2;
+                  const cy = n.y + d.height / 2;
+                  return cx >= zone.x && cx <= zone.x + zone.width && cy >= zone.y && cy <= zone.y + zone.height;
+                }).length;
+                return (
+                  <div
+                    key={zone.id}
+                    style={{
+                      position: 'absolute',
+                      left: zone.x,
+                      top: zone.y,
+                      width: zone.width,
+                      height: zone.height,
+                    }}
+                    className={`rounded-2xl border-[1.5px] ${ZONE_BG[zone.color ?? 'slate'] ?? ZONE_BG.slate} pointer-events-none`}
+                  >
+                    <div className="px-4 py-2.5 border-b border-current/10 flex items-center gap-2">
+                      <span className="text-[13.5px] font-bold tracking-tight">{zone.label}</span>
+                      <span className="text-[11px] font-semibold opacity-60 tabular-nums">
+                        {count} {count === 1 ? 'etapa' : 'etapas'}
+                      </span>
+                    </div>
+                  </div>
+                );
+              })}
 
-              {/* Smart Bezier Edges */}
+              {/* Smart Orthogonal / Bezier Edges */}
               <svg
                 style={{ position: 'absolute', left: 0, top: 0, overflow: 'visible', pointerEvents: 'none' }}
                 width={1}
@@ -1149,15 +1166,15 @@ export function PublicShareViewer({ token }: { token: string }) {
               >
                 <defs>
                   <marker id="share-arrow-default" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#94A3B8" />
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#475569" />
                   </marker>
                   <marker id="share-arrow-positive" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#10B981" />
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#059669" />
                   </marker>
-                  <marker id="share-arrow-negative" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
-                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#F43F5E" />
+                  <marker id="share-arrow-negative" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
+                    <path d="M 0 1 L 10 5 L 0 9 z" fill="#E11D48" />
                   </marker>
-                  <marker id="share-arrow-recovery" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="6" markerHeight="6" orient="auto-start-reverse">
+                  <marker id="share-arrow-recovery" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="5.5" markerHeight="5.5" orient="auto-start-reverse">
                     <path d="M 0 1 L 10 5 L 0 9 z" fill="#D97706" />
                   </marker>
                   <marker id="share-arrow-trace" viewBox="0 0 10 10" refX="8" refY="5" markerWidth="7" markerHeight="7" orient="auto-start-reverse">
@@ -1165,63 +1182,78 @@ export function PublicShareViewer({ token }: { token: string }) {
                   </marker>
                 </defs>
 
-                {(displayFunnel.edges ?? []).map((edge) => {
-                  if (hideBackEdges && backEdgeIds.has(edge.id)) return null;
-                  const src = nodeMap.get(edge.source);
-                  const dst = nodeMap.get(edge.target);
-                  if (!src || !dst) return null;
+                {(() => {
+                  const allObs = (displayFunnel.nodes ?? []).map((n) => {
+                    const d = getNodeDefaultDimensions(n);
+                    return { id: n.id, x: n.x, y: n.y, width: d.width, height: d.height };
+                  });
+                  return (displayFunnel.edges ?? []).map((edge) => {
+                    if (hideBackEdges && backEdgeIds.has(edge.id)) return null;
+                    const src = nodeMap.get(edge.source);
+                    const dst = nodeMap.get(edge.target);
+                    if (!src || !dst) return null;
 
-                  const edgeMatches =
-                    confidenceFilter === 'all' ||
-                    nodeMatchesConfidenceFilter(src, confidenceFilter) ||
-                    nodeMatchesConfidenceFilter(dst, confidenceFilter);
-                  const isInTrace = Boolean(leadPathResult && leadPathResult.edgeIds.has(edge.id));
-                  const isDimmedByTrace = Boolean(leadPathResult && !isInTrace);
+                    const edgeObs = allObs.filter((b) => b.id !== edge.source && b.id !== edge.target);
+                    const isSecondary = isSecondaryCanvasEdge(edge, backEdgeIds, dst);
+                    const isDimmedByHappyPath = happyPathOnly && isSecondary;
 
-                  const geo = computeSmartEdgeGeometry(
-                    src,
-                    dst,
-                    getNodeDefaultDimensions(src),
-                    getNodeDefaultDimensions(dst),
-                    edge.sourcePort,
-                    edge.targetPort,
-                  );
-                  const kind = edge.edgeKind ?? 'default';
-                  const isBack = backEdgeIds.has(edge.id);
-                  const stroke = isInTrace
-                    ? '#09090B'
-                    : isDimmedByTrace
-                      ? '#CBD5E1'
-                      : kind === 'positive'
-                        ? '#10B981'
-                        : kind === 'negative'
-                          ? '#F43F5E'
-                          : kind === 'recovery'
-                            ? '#D97706'
-                            : '#94A3B8';
-                  const opacity = isInTrace
-                    ? 1
-                    : isDimmedByTrace
-                      ? 0.25
-                      : !edgeMatches
-                        ? 0.16
-                        : isBack
-                          ? 0.55
-                          : 0.92;
+                    const edgeMatches =
+                      confidenceFilter === 'all' ||
+                      nodeMatchesConfidenceFilter(src, confidenceFilter) ||
+                      nodeMatchesConfidenceFilter(dst, confidenceFilter);
+                    const isInTrace = Boolean(leadPathResult && leadPathResult.edgeIds.has(edge.id));
+                    const isDimmedByTrace = Boolean(leadPathResult && !isInTrace);
 
-                  return (
-                    <path
-                      key={edge.id}
-                      d={geo.pathD}
-                      fill="none"
-                      stroke={stroke}
-                      strokeOpacity={opacity}
-                      strokeWidth={isInTrace ? 3 : isBack ? 1.7 : 2.1}
-                      strokeDasharray={kind === 'recovery' || isBack ? '6 5' : undefined}
-                      markerEnd={`url(#${isInTrace ? 'share-arrow-trace' : `share-arrow-${kind}`})`}
-                    />
-                  );
-                })}
+                    const geo = computeSmartEdgeGeometry(
+                      src,
+                      dst,
+                      getNodeDefaultDimensions(src),
+                      getNodeDefaultDimensions(dst),
+                      edge.sourcePort,
+                      edge.targetPort,
+                      edgeObs,
+                      edgeRoutingStyle,
+                    );
+                    const kind = edge.edgeKind ?? 'default';
+                    const stroke = isInTrace
+                      ? '#09090B'
+                      : isDimmedByTrace || isDimmedByHappyPath
+                        ? '#CBD5E1'
+                        : kind === 'positive'
+                          ? '#059669'
+                          : kind === 'negative'
+                            ? '#E11D48'
+                            : kind === 'recovery'
+                              ? '#D97706'
+                              : '#334155';
+                    const opacity = isInTrace
+                      ? 1
+                      : isDimmedByHappyPath
+                        ? 0.1
+                        : isDimmedByTrace
+                          ? 0.22
+                          : !edgeMatches
+                            ? 0.16
+                            : isSecondary
+                              ? 0.5
+                              : 0.92;
+
+                    return (
+                      <path
+                        key={edge.id}
+                        d={geo.pathD}
+                        fill="none"
+                        stroke={stroke}
+                        strokeOpacity={opacity}
+                        strokeWidth={isInTrace ? 3.2 : isSecondary ? 1.5 : 2.7}
+                        strokeLinejoin="round"
+                        strokeLinecap="round"
+                        strokeDasharray={isSecondary && !isInTrace ? '5 6' : undefined}
+                        markerEnd={`url(#${isInTrace ? 'share-arrow-trace' : `share-arrow-${kind}`})`}
+                      />
+                    );
+                  });
+                })()}
               </svg>
 
               {/* Real Read-Only Cards */}
@@ -1360,6 +1392,14 @@ export function PublicShareViewer({ token }: { token: string }) {
                   const combined = [labelText, rateText].filter(Boolean).join(' · ');
                   if (!combined) return null;
 
+                  if (happyPathOnly && isSecondaryCanvasEdge(edge, backEdgeIds, dst)) return null;
+
+                  const edgeObs = (displayFunnel.nodes ?? [])
+                    .filter((n) => n.id !== edge.source && n.id !== edge.target)
+                    .map((n) => {
+                      const d = getNodeDefaultDimensions(n);
+                      return { id: n.id, x: n.x, y: n.y, width: d.width, height: d.height };
+                    });
                   const geo = computeSmartEdgeGeometry(
                     src,
                     dst,
@@ -1367,6 +1407,8 @@ export function PublicShareViewer({ token }: { token: string }) {
                     getNodeDefaultDimensions(dst),
                     edge.sourcePort,
                     edge.targetPort,
+                    edgeObs,
+                    edgeRoutingStyle,
                   );
                   const displayText = combined.length > 30 ? `${combined.slice(0, 29)}…` : combined;
                   const w = Math.max(44, Math.min(220, displayText.length * 6.3 + 16));
@@ -1430,6 +1472,12 @@ export function PublicShareViewer({ token }: { token: string }) {
               hideBackEdges={hideBackEdges}
               onToggleHideBackEdges={() => setHideBackEdges((v) => !v)}
               backEdgesCount={backEdgeIds.size}
+              edgeRoutingStyle={edgeRoutingStyle}
+              onToggleEdgeRouting={() =>
+                setEdgeRoutingStyle((prev) => (prev === 'orthogonal' ? 'bezier' : 'orthogonal'))
+              }
+              happyPathOnly={happyPathOnly}
+              onToggleHappyPath={() => setHappyPathOnly((v) => !v)}
               leads={displayFunnel.leads ?? []}
               nodes={displayFunnel.nodes ?? []}
               activeTraceKey={activeTraceKey}

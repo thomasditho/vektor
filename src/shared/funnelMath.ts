@@ -1159,9 +1159,103 @@ export interface EdgeObstacleBox {
   height: number;
 }
 
+export type EdgeRoutingStyle = 'orthogonal' | 'bezier';
+
+interface Pt {
+  x: number;
+  y: number;
+}
+
+function dedupeOrthoPoints(raw: Pt[]): Pt[] {
+  const out: Pt[] = [];
+  for (const p of raw) {
+    const prev = out[out.length - 1];
+    if (prev && Math.abs(prev.x - p.x) < 1 && Math.abs(prev.y - p.y) < 1) continue;
+    out.push(p);
+  }
+  const clean: Pt[] = [];
+  for (const p of out) {
+    while (clean.length >= 2) {
+      const a = clean[clean.length - 2];
+      const b = clean[clean.length - 1];
+      const sameX = Math.abs(a.x - b.x) < 1 && Math.abs(b.x - p.x) < 1;
+      const sameY = Math.abs(a.y - b.y) < 1 && Math.abs(b.y - p.y) < 1;
+      if (sameX || sameY) clean.pop();
+      else break;
+    }
+    clean.push(p);
+  }
+  return clean;
+}
+
+function buildRoundedOrthoPath(points: Pt[], radius = 14): { pathD: string; midX: number; midY: number } {
+  const pts = dedupeOrthoPoints(points);
+  if (pts.length === 0) return { pathD: '', midX: 0, midY: 0 };
+  if (pts.length === 1) return { pathD: `M ${pts[0].x} ${pts[0].y}`, midX: pts[0].x, midY: pts[0].y };
+
+  let d = `M ${Math.round(pts[0].x)} ${Math.round(pts[0].y)}`;
+  for (let i = 1; i < pts.length - 1; i += 1) {
+    const prev = pts[i - 1];
+    const curr = pts[i];
+    const next = pts[i + 1];
+    const len1 = Math.hypot(curr.x - prev.x, curr.y - prev.y);
+    const len2 = Math.hypot(next.x - curr.x, next.y - curr.y);
+    const r = Math.min(radius, len1 / 2, len2 / 2);
+    if (r < 2) {
+      d += ` L ${Math.round(curr.x)} ${Math.round(curr.y)}`;
+      continue;
+    }
+    const startX = curr.x - ((curr.x - prev.x) / len1) * r;
+    const startY = curr.y - ((curr.y - prev.y) / len1) * r;
+    const endX = curr.x + ((next.x - curr.x) / len2) * r;
+    const endY = curr.y + ((next.y - curr.y) / len2) * r;
+    d += ` L ${Math.round(startX)} ${Math.round(startY)} Q ${Math.round(curr.x)} ${Math.round(curr.y)} ${Math.round(endX)} ${Math.round(endY)}`;
+  }
+  const last = pts[pts.length - 1];
+  d += ` L ${Math.round(last.x)} ${Math.round(last.y)}`;
+
+  // Place edge badge on the longest straight segment for maximum readability
+  let bestLen = -1;
+  let midX = (pts[0].x + last.x) / 2;
+  let midY = (pts[0].y + last.y) / 2;
+  for (let i = 0; i < pts.length - 1; i += 1) {
+    const a = pts[i];
+    const b = pts[i + 1];
+    const len = Math.hypot(b.x - a.x, b.y - a.y);
+    if (len > bestLen) {
+      bestLen = len;
+      midX = (a.x + b.x) / 2;
+      midY = (a.y + b.y) / 2;
+    }
+  }
+  return { pathD: d, midX, midY };
+}
+
+function segmentHitsBox(a: Pt, b: Pt, box: EdgeObstacleBox, pad = 14): boolean {
+  const minX = Math.min(a.x, b.x);
+  const maxX = Math.max(a.x, b.x);
+  const minY = Math.min(a.y, b.y);
+  const maxY = Math.max(a.y, b.y);
+  return (
+    maxX > box.x - pad &&
+    minX < box.x + box.width + pad &&
+    maxY > box.y - pad &&
+    minY < box.y + box.height + pad
+  );
+}
+
+function pathHitsAnyObstacle(points: Pt[], obstacles: EdgeObstacleBox[], pad = 12): EdgeObstacleBox | null {
+  for (let i = 0; i < points.length - 1; i += 1) {
+    for (const box of obstacles) {
+      if (segmentHitsBox(points[i], points[i + 1], box, pad)) return box;
+    }
+  }
+  return null;
+}
+
 /**
- * Computes optimal 4-side port coordinates & Bezier path using each node's actual width & height
- * so forward, vertical, diagonal, and loopback connections snap cleanly without tangling through cards.
+ * Computes optimal 4-side port coordinates & clean orthogonal elbow (or Bezier) path
+ * using each node's actual width & height and free obstacle corridors.
  */
 export function computeSmartEdgeGeometry(
   src: { x: number; y: number },
@@ -1171,6 +1265,7 @@ export function computeSmartEdgeGeometry(
   sourcePort?: FunnelEdge['sourcePort'],
   targetPort?: FunnelEdge['targetPort'],
   obstacles?: EdgeObstacleBox[],
+  routingStyle: EdgeRoutingStyle = 'orthogonal',
 ): SmartEdgeGeometry {
   const srcCx = src.x + srcSize.width / 2;
   const srcCy = src.y + srcSize.height / 2;
@@ -1198,11 +1293,9 @@ export function computeSmartEdgeGeometry(
     (horizontalOverlap || Math.abs(dxCenters) < avgWidth * 0.78) && Math.abs(dyCenters) > 90;
 
   if (isVerticalBranch) {
-    // Stacked vertically: connect bottom->top or top->bottom
     autoSource = dyCenters >= 0 ? 'bottom' : 'top';
     autoTarget = dyCenters >= 0 ? 'top' : 'bottom';
   } else if (dxCenters < -40 && !verticalOverlap) {
-    // Loopback diagonally backwards: exit left or top/bottom cleanly toward target
     if (Math.abs(dyCenters) > avgHeight * 0.9) {
       autoSource = dyCenters > 0 ? 'bottom' : 'top';
       autoTarget = dyCenters > 0 ? 'top' : 'bottom';
@@ -1211,11 +1304,9 @@ export function computeSmartEdgeGeometry(
       autoTarget = 'right';
     }
   } else if (dxCenters < -40) {
-    // Loopback roughly on same row: arc cleanly underneath so it doesn't slice through cards
     autoSource = 'bottom';
     autoTarget = 'bottom';
   } else if (dxCenters >= 0 && Math.abs(dyCenters) > avgHeight * 1.45 && dxCenters < avgWidth * 1.4) {
-    // Steep diagonal forward: leave from bottom/top and enter left for smoother flow
     autoSource = dyCenters > 0 ? 'bottom' : 'top';
     autoTarget = 'left';
   } else if (dxCenters >= 0) {
@@ -1229,7 +1320,7 @@ export function computeSmartEdgeGeometry(
   const sPort: Port = sourcePort ?? autoSource;
   const tPort: Port = targetPort ?? autoTarget;
 
-  const getPoint = (node: { x: number; y: number }, size: NodeDimensions, port: Port) => {
+  const getPoint = (node: { x: number; y: number }, size: NodeDimensions, port: Port): Pt => {
     if (port === 'top') return { x: node.x + size.width / 2, y: node.y };
     if (port === 'bottom') return { x: node.x + size.width / 2, y: node.y + size.height };
     if (port === 'left') return { x: node.x, y: node.y + size.height / 2 };
@@ -1238,7 +1329,99 @@ export function computeSmartEdgeGeometry(
 
   const p1 = getPoint(src, srcSize, sPort);
   const p2 = getPoint(dst, dstSize, tPort);
+  const obs = obstacles ?? [];
 
+  if (routingStyle === 'orthogonal') {
+    const STUB = 28;
+    const CLEAR = 38;
+    const dir = (port: Port): Pt =>
+      port === 'top' ? { x: 0, y: -1 } : port === 'bottom' ? { x: 0, y: 1 } : port === 'left' ? { x: -1, y: 0 } : { x: 1, y: 0 };
+    const d1 = dir(sPort);
+    const d2 = dir(tPort);
+    const sOut: Pt = { x: p1.x + d1.x * STUB, y: p1.y + d1.y * STUB };
+    const tOut: Pt = { x: p2.x + d2.x * STUB, y: p2.y + d2.y * STUB };
+
+    let candidates: Pt[][] = [];
+
+    if (sPort === tPort && (sPort === 'bottom' || sPort === 'top')) {
+      const spanMinX = Math.min(p1.x, p2.x) - 24;
+      const spanMaxX = Math.max(p1.x, p2.x) + 24;
+      const spanObs = obs.filter((b) => b.x < spanMaxX && b.x + b.width > spanMinX);
+      const laneY =
+        sPort === 'bottom'
+          ? Math.max(sOut.y, tOut.y, ...spanObs.map((b) => b.y + b.height)) + CLEAR
+          : Math.min(sOut.y, tOut.y, ...spanObs.map((b) => b.y)) - CLEAR;
+      candidates.push([p1, { x: p1.x, y: laneY }, { x: p2.x, y: laneY }, p2]);
+    } else if (sPort === 'right' && tPort === 'left') {
+      if (tOut.x >= sOut.x) {
+        const midX = (sOut.x + tOut.x) / 2;
+        candidates.push([p1, { x: midX, y: p1.y }, { x: midX, y: p2.y }, p2]);
+        // Try shifting right/left around obstacle corridor
+        const spanMinX = Math.min(p1.x, p2.x);
+        const spanMaxX = Math.max(p1.x, p2.x);
+        const spanObs = obs.filter((b) => b.x < spanMaxX + 20 && b.x + b.width > spanMinX - 20);
+        if (spanObs.length > 0) {
+          const aboveY = Math.min(src.y, dst.y, ...spanObs.map((b) => b.y)) - CLEAR;
+          const belowY = Math.max(srcBottom, dstBottom, ...spanObs.map((b) => b.y + b.height)) + CLEAR;
+          const prefAbove = Math.abs((p1.y + p2.y) / 2 - aboveY) <= Math.abs((p1.y + p2.y) / 2 - belowY);
+          const firstY = prefAbove ? aboveY : belowY;
+          const secondY = prefAbove ? belowY : aboveY;
+          candidates.push([p1, sOut, { x: sOut.x, y: firstY }, { x: tOut.x, y: firstY }, tOut, p2]);
+          candidates.push([p1, sOut, { x: sOut.x, y: secondY }, { x: tOut.x, y: secondY }, tOut, p2]);
+        }
+      } else {
+        // Loopback: route cleanly beneath or above the cards
+        const spanMinX = Math.min(sOut.x, tOut.x) - 24;
+        const spanMaxX = Math.max(sOut.x, tOut.x) + 24;
+        const spanObs = obs.filter((b) => b.x < spanMaxX && b.x + b.width > spanMinX);
+        const belowY = Math.max(srcBottom, dstBottom, ...spanObs.map((b) => b.y + b.height)) + CLEAR;
+        const aboveY = Math.min(src.y, dst.y, ...spanObs.map((b) => b.y)) - CLEAR;
+        candidates.push([p1, sOut, { x: sOut.x, y: belowY }, { x: tOut.x, y: belowY }, tOut, p2]);
+        candidates.push([p1, sOut, { x: sOut.x, y: aboveY }, { x: tOut.x, y: aboveY }, tOut, p2]);
+      }
+    } else if (sPort === 'left' && tPort === 'right') {
+      const midX = (sOut.x + tOut.x) / 2;
+      candidates.push([p1, { x: midX, y: p1.y }, { x: midX, y: p2.y }, p2]);
+      const belowY = Math.max(srcBottom, dstBottom) + CLEAR;
+      const aboveY = Math.min(src.y, dst.y) - CLEAR;
+      candidates.push([p1, sOut, { x: sOut.x, y: belowY }, { x: tOut.x, y: belowY }, tOut, p2]);
+      candidates.push([p1, sOut, { x: sOut.x, y: aboveY }, { x: tOut.x, y: aboveY }, tOut, p2]);
+    } else if ((sPort === 'bottom' && tPort === 'top') || (sPort === 'top' && tPort === 'bottom')) {
+      const midY = (sOut.y + tOut.y) / 2;
+      candidates.push([p1, { x: p1.x, y: midY }, { x: p2.x, y: midY }, p2]);
+      const leftX = Math.min(src.x, dst.x) - CLEAR;
+      const rightX = Math.max(srcRight, dstRight) + CLEAR;
+      candidates.push([p1, sOut, { x: leftX, y: sOut.y }, { x: leftX, y: tOut.y }, tOut, p2]);
+      candidates.push([p1, sOut, { x: rightX, y: sOut.y }, { x: rightX, y: tOut.y }, tOut, p2]);
+    } else {
+      // Orthogonal corner (e.g. bottom->left, top->left, right->top, etc.)
+      const vertFirst = sPort === 'bottom' || sPort === 'top';
+      if (vertFirst) {
+        candidates.push([p1, { x: p1.x, y: p2.y }, p2]);
+        candidates.push([p1, sOut, { x: tOut.x, y: sOut.y }, tOut, p2]);
+        const belowY = Math.max(srcBottom, dstBottom) + CLEAR;
+        candidates.push([p1, sOut, { x: sOut.x, y: belowY }, { x: tOut.x, y: belowY }, tOut, p2]);
+      } else {
+        candidates.push([p1, { x: p2.x, y: p1.y }, p2]);
+        candidates.push([p1, sOut, { x: sOut.x, y: tOut.y }, tOut, p2]);
+      }
+    }
+
+    let chosen = candidates[0] ?? [p1, sOut, tOut, p2];
+    if (obs.length > 0) {
+      for (const cand of candidates) {
+        if (!pathHitsAnyObstacle(cand, obs, 12)) {
+          chosen = cand;
+          break;
+        }
+      }
+    }
+
+    const { pathD, midX, midY } = buildRoundedOrthoPath(chosen, 14);
+    return { x1: p1.x, y1: p1.y, x2: p2.x, y2: p2.y, pathD, midX, midY };
+  }
+
+  // Smooth Bezier routing mode (optional toggle)
   const dist = Math.hypot(p2.x - p1.x, p2.y - p1.y);
   const isSameSideLoop = sPort === tPort && (sPort === 'bottom' || sPort === 'top');
   const handle = isSameSideLoop
@@ -1259,11 +1442,10 @@ export function computeSmartEdgeGeometry(
   let c2x = p2.x + o2.dx;
   let c2y = p2.y + o2.dy;
 
-  // Gentle obstacle detour when a straight-ish horizontal/diagonal curve crosses another card
-  if (obstacles && obstacles.length > 0 && !isSameSideLoop) {
+  if (obs.length > 0 && !isSameSideLoop) {
     const pad = 16;
     const hitObstacle = (x: number, y: number) =>
-      obstacles.find(
+      obs.find(
         (b) =>
           x > b.x - pad &&
           x < b.x + b.width + pad &&
@@ -1291,8 +1473,7 @@ export function computeSmartEdgeGeometry(
       const goUp = edgeMidY <= boxCy;
       const targetClearY = goUp ? blockedBox.y - 44 : blockedBox.y + blockedBox.height + 44;
       const shiftY = targetClearY - edgeMidY;
-      // Only apply a graceful bow when detouring vertically makes sense
-      if (Math.abs(shiftY) < 280) {
+      if (Math.abs(shiftY) < 420) {
         c1y += shiftY * 0.92;
         c2y += shiftY * 0.92;
       }

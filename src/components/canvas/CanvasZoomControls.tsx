@@ -1,4 +1,17 @@
-import { BoxSelect, Hand, LayoutGrid, Maximize2, Minus, Plus, Route } from 'lucide-react';
+import {
+  BoxSelect,
+  FoldVertical,
+  GitFork,
+  Hand,
+  LayoutGrid,
+  Maximize2,
+  Minus,
+  Plus,
+  Route,
+  Spline,
+  UnfoldVertical,
+} from 'lucide-react';
+import type { EdgeRoutingStyle } from '../../shared/funnelMath';
 import type { FunnelNode, LeadRecord } from '../../shared/types';
 
 interface CanvasZoomControlsProps {
@@ -16,6 +29,13 @@ interface CanvasZoomControlsProps {
   setSpotlightLeadId: (id: string | null) => void;
   leads: LeadRecord[];
   displayedNodes: FunnelNode[];
+  edgeRoutingStyle?: EdgeRoutingStyle;
+  onToggleEdgeRouting?: () => void;
+  happyPathOnly?: boolean;
+  onToggleHappyPath?: () => void;
+  clustersCount?: number;
+  allClustersCollapsed?: boolean;
+  onToggleCollapseAllClusters?: () => void;
 }
 
 export function CanvasZoomControls({
@@ -33,6 +53,13 @@ export function CanvasZoomControls({
   setSpotlightLeadId,
   leads,
   displayedNodes,
+  edgeRoutingStyle = 'orthogonal',
+  onToggleEdgeRouting,
+  happyPathOnly = false,
+  onToggleHappyPath,
+  clustersCount = 0,
+  allClustersCollapsed = false,
+  onToggleCollapseAllClusters,
 }: CanvasZoomControlsProps) {
   return (
     <div
@@ -102,6 +129,59 @@ export function CanvasZoomControls({
         >
           <LayoutGrid className="w-3.5 h-3.5" />
           <span>Alinhar</span>
+        </button>
+      )}
+      {onToggleEdgeRouting && (
+        <button
+          type="button"
+          onClick={onToggleEdgeRouting}
+          title={
+            edgeRoutingStyle === 'orthogonal'
+              ? 'Linhas em cotovelo (clique para curva suave)'
+              : 'Linhas em curva suave (clique para cotovelo limpo)'
+          }
+          className="px-2 py-1 text-xs font-medium text-[#D4D4D8] hover:text-white hover:bg-white/[0.08] rounded flex items-center gap-1 cursor-pointer transition-colors"
+        >
+          <Spline className="w-3.5 h-3.5" />
+          <span className="hidden xl:inline">{edgeRoutingStyle === 'orthogonal' ? 'Cotovelo' : 'Curva'}</span>
+        </button>
+      )}
+      {onToggleHappyPath && !showAllLayers && (
+        <button
+          type="button"
+          onClick={onToggleHappyPath}
+          title="Modo foco: destacar apenas o caminho principal e atenuar desvios/retornos"
+          className={`px-2 py-1 text-xs font-medium rounded flex items-center gap-1 cursor-pointer transition-colors ${
+            happyPathOnly
+              ? 'bg-[#10B981] text-[#052E16] font-semibold'
+              : 'text-[#D4D4D8] hover:text-white hover:bg-white/[0.08]'
+          }`}
+        >
+          <GitFork className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline">Principal</span>
+        </button>
+      )}
+      {onToggleCollapseAllClusters && !showAllLayers && clustersCount > 0 && (
+        <button
+          type="button"
+          onClick={onToggleCollapseAllClusters}
+          title={
+            allClustersCollapsed
+              ? 'Expandir todas as objeções e recuperações'
+              : 'Recolher objeções e recuperações em grupos limpos'
+          }
+          className={`px-2 py-1 text-xs font-medium rounded flex items-center gap-1 cursor-pointer transition-colors ${
+            allClustersCollapsed
+              ? 'bg-[#F4F4F5] text-[#09090B] font-semibold'
+              : 'text-[#D4D4D8] hover:text-white hover:bg-white/[0.08]'
+          }`}
+        >
+          {allClustersCollapsed ? (
+            <UnfoldVertical className="w-3.5 h-3.5" />
+          ) : (
+            <FoldVertical className="w-3.5 h-3.5" />
+          )}
+          <span className="hidden lg:inline">{allClustersCollapsed ? 'Expandir' : 'Agrupar'}</span>
         </button>
       )}
       <div className="h-4 w-px bg-white/[0.12] mx-0.5" />

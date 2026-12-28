@@ -115,36 +115,63 @@ export function autoLayoutFunnel(
     columns.get(r)!.push(nodeMap.get(node.id)!);
   }
 
-  const COL_GAP = 105;
-  const ROW_GAP = 64;
+  const COL_GAP = 108;
+  const LANE_GAP = 64;
+  const ROW_GAP = 54;
   const START_X = 70;
-  const CENTER_Y = 390;
+  const SPINE_Y = 360;
 
   const sortedRanks = Array.from(columns.keys()).sort((a, b) => a - b);
   let cursorX = START_X;
 
   for (const r of sortedRanks) {
     const colNodes = columns.get(r)!;
-    // Sort within column: recovery/aux top (0), main spine middle (1), losses bottom (2)
-    colNodes.sort((a, b) => {
-      const wa = getLaneWeight(a, edges);
-      const wb = getLaneWeight(b, edges);
-      if (wa !== wb) return wa - wb;
-      return a.y - b.y;
-    });
+    const recoveryLane = colNodes.filter((n) => getLaneWeight(n, edges) === 0);
+    const spineLane = colNodes.filter((n) => getLaneWeight(n, edges) === 1);
+    const lossLane = colNodes.filter((n) => getLaneWeight(n, edges) === 2);
 
-    const dims = colNodes.map((n) => getNodeDefaultDimensions(n));
-    const maxColWidth = Math.max(...dims.map((d) => d.width));
-    const totalColHeight =
-      dims.reduce((acc, d) => acc + d.height, 0) + Math.max(0, colNodes.length - 1) * ROW_GAP;
-    let cursorY = Math.max(125, CENTER_Y - totalColHeight / 2);
+    const maxColWidth = Math.max(...colNodes.map((n) => getNodeDefaultDimensions(n).width));
 
-    colNodes.forEach((node, idx) => {
-      const d = dims[idx];
+    // Anchor main spine strictly along horizontal SPINE_Y for crystal-clear reading
+    const spineHeights = spineLane.map((n) => getNodeDefaultDimensions(n).height);
+    const totalSpineH =
+      spineHeights.reduce((acc, h) => acc + h, 0) + Math.max(0, spineLane.length - 1) * ROW_GAP;
+    let spineCursorY =
+      spineLane.length > 0 ? Math.max(140, SPINE_Y - totalSpineH / 2) : SPINE_Y;
+    const spineTop = spineCursorY;
+
+    for (let i = 0; i < spineLane.length; i += 1) {
+      const node = spineLane[i];
+      const d = getNodeDefaultDimensions(node);
       node.x = Math.round(cursorX + (maxColWidth - d.width) / 2);
-      node.y = Math.round(cursorY);
-      cursorY += d.height + ROW_GAP;
-    });
+      node.y = Math.round(spineCursorY);
+      spineCursorY += d.height + ROW_GAP;
+    }
+    const spineBottom =
+      spineLane.length > 0 ? spineCursorY - ROW_GAP : SPINE_Y + 90;
+
+    // Place recovery/aux lane neatly above the spine
+    if (recoveryLane.length > 0) {
+      let recBottom = spineTop - LANE_GAP;
+      for (let i = recoveryLane.length - 1; i >= 0; i -= 1) {
+        const node = recoveryLane[i];
+        const d = getNodeDefaultDimensions(node);
+        node.x = Math.round(cursorX + (maxColWidth - d.width) / 2);
+        node.y = Math.round(Math.max(72, recBottom - d.height));
+        recBottom = node.y - ROW_GAP;
+      }
+    }
+
+    // Place objection/loss lane neatly below the spine
+    if (lossLane.length > 0) {
+      let lossCursorY = spineBottom + LANE_GAP;
+      for (const node of lossLane) {
+        const d = getNodeDefaultDimensions(node);
+        node.x = Math.round(cursorX + (maxColWidth - d.width) / 2);
+        node.y = Math.round(lossCursorY);
+        lossCursorY += d.height + ROW_GAP;
+      }
+    }
 
     cursorX += maxColWidth + COL_GAP;
   }

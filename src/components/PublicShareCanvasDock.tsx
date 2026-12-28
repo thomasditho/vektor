@@ -3,6 +3,7 @@ import {
   BoxSelect,
   Eye,
   EyeOff,
+  GitFork,
   Hand,
   LayoutGrid,
   Maximize2,
@@ -10,7 +11,9 @@ import {
   Plus,
   RotateCcw,
   Route,
+  Spline,
 } from 'lucide-react';
+import type { EdgeRoutingStyle } from '../shared/funnelMath.ts';
 import type { FunnelNode, LeadRecord } from '../shared/types.ts';
 
 interface PublicShareCanvasDockProps {
@@ -31,6 +34,10 @@ interface PublicShareCanvasDockProps {
   nodes: FunnelNode[];
   activeTraceKey: string | null;
   onSelectTrace: (trace: { kind: 'lead'; id: string } | { kind: 'node'; id: string } | null) => void;
+  edgeRoutingStyle?: EdgeRoutingStyle;
+  onToggleEdgeRouting?: () => void;
+  happyPathOnly?: boolean;
+  onToggleHappyPath?: () => void;
 }
 
 export function PublicShareCanvasDock({
@@ -51,6 +58,10 @@ export function PublicShareCanvasDock({
   nodes,
   activeTraceKey,
   onSelectTrace,
+  edgeRoutingStyle = 'orthogonal',
+  onToggleEdgeRouting,
+  happyPathOnly = false,
+  onToggleHappyPath,
 }: PublicShareCanvasDockProps) {
   const [pickerOpen, setPickerOpen] = useState(false);
 
@@ -142,6 +153,38 @@ export function PublicShareCanvasDock({
         {isAligned ? <RotateCcw className="w-3.5 h-3.5" /> : <LayoutGrid className="w-3.5 h-3.5" />}
         <span className="hidden sm:inline">{isAligned ? 'Original' : 'Alinhar'}</span>
       </button>
+
+      {onToggleEdgeRouting && (
+        <button
+          type="button"
+          onClick={onToggleEdgeRouting}
+          title={
+            edgeRoutingStyle === 'orthogonal'
+              ? 'Linhas em cotovelo (clique para curva suave)'
+              : 'Linhas em curva suave (clique para cotovelo)'
+          }
+          className="px-2 py-1 text-xs font-medium text-[#D4D4D8] hover:text-white hover:bg-white/[0.08] rounded flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors"
+        >
+          <Spline className="w-3.5 h-3.5" />
+          <span className="hidden lg:inline">{edgeRoutingStyle === 'orthogonal' ? 'Cotovelo' : 'Curva'}</span>
+        </button>
+      )}
+
+      {onToggleHappyPath && (
+        <button
+          type="button"
+          onClick={onToggleHappyPath}
+          title="Modo foco: destacar apenas o caminho principal"
+          className={`px-2 py-1 text-xs font-medium rounded flex items-center gap-1 cursor-pointer whitespace-nowrap shrink-0 transition-colors ${
+            happyPathOnly
+              ? 'bg-[#10B981] text-[#052E16] font-semibold'
+              : 'text-[#D4D4D8] hover:text-white hover:bg-white/[0.08]'
+          }`}
+        >
+          <GitFork className="w-3.5 h-3.5" />
+          <span className="hidden md:inline">Principal</span>
+        </button>
+      )}
 
       {backEdgesCount > 0 && (
         <button
